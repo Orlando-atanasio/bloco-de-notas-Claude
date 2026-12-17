@@ -192,6 +192,20 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     private val activeV1SessionGenerations = ConcurrentHashMap<String, Long>()
     private val editMutationSequences = ConcurrentHashMap<String, AtomicLong>()
 
+    private data class PendingNoteSave(
+        val isProtectedV1: Boolean,
+        val expectedGen: Long?,
+        val latestNote: Note,
+        val composedTransform: (Note) -> Note,
+        val mutationSeq: Long,
+        val afterSuccessCallbacks: List<() -> Unit>
+    )
+
+    private val pendingSaveLock = Any()
+    private val pendingSaves = HashMap<String, PendingNoteSave>()
+    private val pendingSaveTimers = HashMap<String, Job>()
+    private val activeSaveJobs = HashMap<String, Job>()
+
     @VisibleForTesting
     internal var onAfterUnlockSuccessBeforeUiApplyForTest: (suspend (noteId: String) -> Unit)? = null
 
@@ -209,7 +223,11 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             null
         } else {
             val fromFlow = list.firstOrNull { it.id == id }
-            if (fromFlow != null && fromFlow.isV1ProtectedClosed) {
+            val expectedGen = activeV1SessionGenerations[id]
+            if (fromFlow != null &&
+                fromFlow.isV1ProtectedClosed &&
+                (expectedGen == null || !repository.isSessionGenerationActive(id, expectedGen))
+            ) {
                 fromFlow
             } else {
                 fallback?.takeIf { it.id == id } ?: fromFlow
@@ -245,7 +263,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 if (
                     persistedNote.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 &&
                     persistedNote.isLocked &&
-                    persistedNote.isV1ProtectedClosed
+                    persistedNote.isV1ProtectedClosed &&
+                    !repository.isSessionGenerationActive(noteId, expectedGeneration)
                 ) {
                     showToast(PROTECTED_SESSION_LOST_MESSAGE)
                     closeProtectedEditorOnSessionLoss(
@@ -320,6 +339,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     // Navigation
     fun goToFolder(folderId: String) {
         registerUserActivity()
+        val leavingNoteId = _currentNoteId.value
         if (currentNote.value?.isLocked == true) {
             clearBodyHistory()
         }
@@ -329,10 +349,17 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _searchQuery.value = ""
         exitSelectionMode()
         _viewMode.value = ViewMode.NOTES_LIST
+        if (leavingNoteId != null) {
+            viewModelScope.launch { flushPendingNoteSave(leavingNoteId) }
+        }
     }
 
     fun openNote(note: Note) {
         registerUserActivity()
+        val prevId = _currentNoteId.value
+        if (prevId != null && prevId != note.id) {
+            viewModelScope.launch { flushPendingNoteSave(prevId) }
+        }
         if (note.isLockedClosed) {
             noteUnlockSeq(note.id).incrementAndGet()
             _unlockError.value = false
@@ -423,9 +450,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _activeFallbackNote.value = null
         _currentNoteId.value = null
         _viewMode.value = ViewMode.NOTES_LIST
-        if (note != null && note.isEmpty() && !note.isLocked) {
+        if (note != null) {
             viewModelScope.launch {
-                repository.purgeNote(note.id)
+                flushPendingNoteSave(note.id)
+                if (note.isEmpty() && !note.isLocked) {
+                    repository.purgeNote(note.id)
+                }
             }
         }
     }
@@ -522,9 +552,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     // Note CRUD
     fun createNewNote(folderId: String? = null) {
         registerUserActivity()
+        val prevId = _currentNoteId.value
         val requested = folderId ?: _currentFolderId.value
         val targetFolder = if (requested == "all" || requested == "trash") "notas" else requested
         viewModelScope.launch {
+            if (prevId != null) {
+                flushPendingNoteSave(prevId)
+            }
             val created = repository.createNote(targetFolder)
             seedHistoryFor(created)
             _activeFallbackNote.value = created
@@ -543,6 +577,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         noteId: String,
         initialNote: Note,
         mutation: (Note) -> Note,
+        debounceMs: Long = 0L,
         afterSuccess: (() -> Unit)? = null
     ) {
         val updated = mutation(initialNote)
@@ -551,34 +586,170 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val isProtectedV1 = initialNote.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && initialNote.isLocked
         val expectedGen = if (isProtectedV1) activeV1SessionGenerations[noteId] else null
 
-        viewModelScope.launch {
-            if (isProtectedV1) {
-                val outcome = if (expectedGen == null || expectedGen <= 0L) {
-                    ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
-                } else {
-                    repository.editProtectedNoteV1(
-                        noteId = noteId,
-                        expectedSessionGeneration = expectedGen,
-                        bumpTimestamp = true,
-                        transform = mutation
-                    )
-                }
-                when (outcome) {
-                    is ProtectedNoteSaveOutcome.Success -> {
-                        if (noteEditSeq(noteId).get() == mutationSeq &&
-                            activeV1SessionGenerations[noteId] == outcome.sessionGeneration
-                        ) {
-                            updateFallbackIfMatching(outcome.savedNote)
-                        }
-                        afterSuccess?.invoke()
+        synchronized(pendingSaveLock) {
+            val prev = pendingSaves[noteId]
+            pendingSaves[noteId] = if (
+                prev != null &&
+                prev.isProtectedV1 == isProtectedV1 &&
+                prev.expectedGen == expectedGen
+            ) {
+                val prevTransform = prev.composedTransform
+                PendingNoteSave(
+                    isProtectedV1 = isProtectedV1,
+                    expectedGen = expectedGen,
+                    latestNote = updated,
+                    composedTransform = { target -> mutation(prevTransform(target)) },
+                    mutationSeq = mutationSeq,
+                    afterSuccessCallbacks = if (afterSuccess != null) {
+                        prev.afterSuccessCallbacks + afterSuccess
+                    } else {
+                        prev.afterSuccessCallbacks
                     }
-                    is ProtectedNoteSaveOutcome.Failure -> {
-                        handleProtectedSaveFailure(noteId, mutationSeq, expectedGen, outcome.error)
+                )
+            } else {
+                PendingNoteSave(
+                    isProtectedV1 = isProtectedV1,
+                    expectedGen = expectedGen,
+                    latestNote = updated,
+                    composedTransform = mutation,
+                    mutationSeq = mutationSeq,
+                    afterSuccessCallbacks = listOfNotNull(afterSuccess)
+                )
+            }
+
+            pendingSaveTimers.remove(noteId)?.cancel()
+            if (debounceMs > 0L) {
+                pendingSaveTimers[noteId] = viewModelScope.launch(Dispatchers.Default) {
+                    delay(debounceMs)
+                    synchronized(pendingSaveLock) {
+                        pendingSaveTimers.remove(noteId)
                     }
+                    triggerNoteSaveWorker(noteId)
                 }
             } else {
-                repository.updateNote(updated)
-                afterSuccess?.invoke()
+                triggerNoteSaveWorkerLocked(noteId)
+            }
+        }
+    }
+
+    private fun triggerNoteSaveWorker(noteId: String) {
+        synchronized(pendingSaveLock) {
+            triggerNoteSaveWorkerLocked(noteId)
+        }
+    }
+
+    private fun triggerNoteSaveWorkerLocked(noteId: String) {
+        val active = activeSaveJobs[noteId]
+        if (active?.isActive == true) return
+        activeSaveJobs[noteId] = viewModelScope.launch {
+            try {
+                while (true) {
+                    val item = synchronized(pendingSaveLock) {
+                        if (pendingSaveTimers[noteId]?.isActive == true) {
+                            null
+                        } else {
+                            pendingSaves.remove(noteId)
+                        }
+                    } ?: break
+                    executePendingNoteSave(noteId, item)
+                }
+            } finally {
+                val shouldRestart = synchronized(pendingSaveLock) {
+                    if (activeSaveJobs[noteId]?.isActive != true) {
+                        activeSaveJobs.remove(noteId)
+                    }
+                    pendingSaves.containsKey(noteId) && pendingSaveTimers[noteId]?.isActive != true
+                }
+                if (shouldRestart) {
+                    triggerNoteSaveWorker(noteId)
+                }
+            }
+        }
+    }
+
+    private suspend fun executePendingNoteSave(noteId: String, item: PendingNoteSave) {
+        if (item.isProtectedV1) {
+            val expectedGen = item.expectedGen
+            val outcome = if (expectedGen == null || expectedGen <= 0L) {
+                ProtectedNoteSaveOutcome.Failure(NoteProtectionError.SessionClosed)
+            } else {
+                repository.editProtectedNoteV1(
+                    noteId = noteId,
+                    expectedSessionGeneration = expectedGen,
+                    bumpTimestamp = true,
+                    transform = item.composedTransform
+                )
+            }
+            when (outcome) {
+                is ProtectedNoteSaveOutcome.Success -> {
+                    if (noteEditSeq(noteId).get() == item.mutationSeq &&
+                        activeV1SessionGenerations[noteId] == outcome.sessionGeneration
+                    ) {
+                        updateFallbackIfMatching(outcome.savedNote)
+                    }
+                    item.afterSuccessCallbacks.forEach { it.invoke() }
+                }
+                is ProtectedNoteSaveOutcome.Failure -> {
+                    handleProtectedSaveFailure(noteId, item.mutationSeq, expectedGen, outcome.error)
+                }
+            }
+        } else {
+            try {
+                repository.updateNote(item.latestNote)
+                item.afterSuccessCallbacks.forEach { it.invoke() }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (_: Throwable) {
+                showToast("Não foi possível salvar a alteração.")
+            }
+        }
+    }
+
+    private suspend fun flushPendingNoteSave(noteId: String) {
+        val jobToAwait = synchronized(pendingSaveLock) {
+            pendingSaveTimers.remove(noteId)?.cancel()
+            if (pendingSaves.containsKey(noteId)) {
+                triggerNoteSaveWorkerLocked(noteId)
+            }
+            activeSaveJobs[noteId]
+        }
+        jobToAwait?.join()
+    }
+
+    private suspend fun flushAllPendingNoteSaves() {
+        val jobs = synchronized(pendingSaveLock) {
+            val keys = (pendingSaveTimers.keys + pendingSaves.keys + activeSaveJobs.keys).toSet()
+            for (noteId in keys) {
+                pendingSaveTimers.remove(noteId)?.cancel()
+                if (pendingSaves.containsKey(noteId)) {
+                    triggerNoteSaveWorkerLocked(noteId)
+                }
+            }
+            activeSaveJobs.values.toList()
+        }
+        for (job in jobs) {
+            job.join()
+        }
+    }
+
+    private fun cancelPendingNoteSave(noteId: String) {
+        synchronized(pendingSaveLock) {
+            pendingSaveTimers.remove(noteId)?.cancel()
+            pendingSaves.remove(noteId)
+        }
+    }
+
+    private fun cancelAllPendingV1OrTimerSaves(clearAll: Boolean) {
+        synchronized(pendingSaveLock) {
+            pendingSaveTimers.values.forEach { it.cancel() }
+            pendingSaveTimers.clear()
+            if (clearAll) {
+                pendingSaves.clear()
+            } else {
+                val iter = pendingSaves.entries.iterator()
+                while (iter.hasNext()) {
+                    if (iter.next().value.isProtectedV1) iter.remove()
+                }
             }
         }
     }
@@ -652,7 +823,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         val note = findActiveNote(noteId) ?: return
         if (isEditorEditBlocked(note)) return
         if (note.title == title) return
-        persistNoteMutation(noteId, note, mutation = { it.copy(title = title) })
+        persistNoteMutation(noteId, note, mutation = { it.copy(title = title) }, debounceMs = TYPING_SAVE_DEBOUNCE_MS)
     }
 
     fun updateNoteBodyAndSpans(
@@ -712,7 +883,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             tableBeforeChecklist = preview.format?.tableBeforeChecklist,
             kind = historyKind
         )
-        persistNoteMutation(noteId, note, mutation = ::computeBodyUpdate)
+        val debounce = if (historyKind == "typing") TYPING_SAVE_DEBOUNCE_MS else 0L
+        persistNoteMutation(noteId, note, mutation = ::computeBodyUpdate, debounceMs = debounce)
     }
 
     fun updateNoteFormat(noteId: String, format: NoteFormat) {
@@ -739,7 +911,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun updateNoteChecklist(
         noteId: String,
         checklist: List<ChecklistItem>?,
-        checklistPosition: Int? = null
+        checklistPosition: Int? = null,
+        isTyping: Boolean = false
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
@@ -755,7 +928,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             }
             return target.copy(checklist = cleanChecklist, format = nextFormat)
         }
-        persistNoteMutation(noteId, note, mutation = ::computeChecklistUpdate)
+        persistNoteMutation(
+            noteId = noteId,
+            initialNote = note,
+            mutation = ::computeChecklistUpdate,
+            debounceMs = if (isTyping) TYPING_SAVE_DEBOUNCE_MS else 0L
+        )
     }
 
     fun updateNoteTables(
@@ -800,7 +978,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             tableBeforeChecklist = preview.format?.tableBeforeChecklist,
             kind = historyKind
         )
-        persistNoteMutation(noteId, note, mutation = ::computeTablesUpdate)
+        val debounce = if (historyKind == "table_typing") TYPING_SAVE_DEBOUNCE_MS else 0L
+        persistNoteMutation(noteId, note, mutation = ::computeTablesUpdate, debounceMs = debounce)
     }
 
     fun updateNoteTable(
@@ -827,6 +1006,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
         if (isEditorEditBlocked(note)) return
+        val previousScanPath = note.scanDataUrl
         persistNoteMutation(
             noteId = noteId,
             initialNote = note,
@@ -835,6 +1015,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     hasScan = !scanPath.isNullOrBlank(),
                     scanDataUrl = scanPath
                 )
+            },
+            afterSuccess = {
+                if (!previousScanPath.isNullOrBlank() && previousScanPath != scanPath) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        ImageUtils.deleteInternalScanFile(getApplication(), previousScanPath)
+                    }
+                }
             }
         )
     }
@@ -847,6 +1034,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _currentNoteId.value = null
         _viewMode.value = ViewMode.NOTES_LIST
         viewModelScope.launch {
+            flushPendingNoteSave(noteId)
             repository.moveNoteFolder(noteId, targetFolderId)
         }
     }
@@ -860,6 +1048,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             _viewMode.value = ViewMode.NOTES_LIST
         }
         viewModelScope.launch {
+            flushPendingNoteSave(noteId)
             repository.softDeleteNote(noteId)
             showToast("Nota movida para Apagadas.")
         }
@@ -943,25 +1132,26 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun lockNoteWithPassword(noteId: String, password: String, hint: String) {
         registerUserActivity()
         viewModelScope.launch {
+            flushPendingNoteSave(noteId)
             val (salt, hash) = withContext(Dispatchers.Default) {
                 val s = LockUtils.generateSalt()
                 val h = LockUtils.hashPassword(password, s)
                 s to h
             }
             val cleanHint = hint.trim().ifEmpty { null }
+            activeV1SessionGenerations.remove(noteId)
+            noteSessionEpoch(noteId).incrementAndGet()
+            noteUnlockSeq(noteId).incrementAndGet()
+            if (_currentNoteId.value == noteId) {
+                _activeFallbackNote.value = null
+                _currentNoteId.value = null
+                _viewMode.value = ViewMode.NOTES_LIST
+            }
+            if (historyNoteId == noteId || currentNote.value?.id == noteId) {
+                clearBodyHistory()
+            }
             when (val outcome = repository.setNoteLock(noteId, true, salt, hash, cleanHint)) {
                 is NoteLockUpdateOutcome.Success -> {
-                    activeV1SessionGenerations.remove(noteId)
-                    noteSessionEpoch(noteId).incrementAndGet()
-                    noteUnlockSeq(noteId).incrementAndGet()
-                    if (_currentNoteId.value == noteId) {
-                        _activeFallbackNote.value = null
-                        _currentNoteId.value = null
-                        _viewMode.value = ViewMode.NOTES_LIST
-                    }
-                    if (historyNoteId == noteId || currentNote.value?.id == noteId) {
-                        clearBodyHistory()
-                    }
                     showToast("Nota protegida e bloqueada.")
                 }
                 is NoteLockUpdateOutcome.Failure -> {
@@ -976,6 +1166,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         password: String
     ): NoteLockRemovalOutcome {
         registerUserActivity()
+        flushPendingNoteSave(note.id)
         val outcome = repository.verifyAndRemoveNoteLockWithOutcome(note.id, password)
         if (outcome is NoteLockRemovalOutcome.Success) {
             activeV1SessionGenerations.remove(note.id)
@@ -995,6 +1186,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         expectedSessionGeneration: Long? = null
     ): ProtectedNotePasswordChangeOutcome {
         registerUserActivity()
+        flushPendingNoteSave(noteId)
         val activeNote = findActiveNote(noteId)
         val expectedGen = expectedSessionGeneration ?: activeV1SessionGenerations[noteId]
         if (activeNote != null) {
@@ -1053,6 +1245,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lockNote(noteId: String) {
+        cancelPendingNoteSave(noteId)
         activeV1SessionGenerations.remove(noteId)
         noteSessionEpoch(noteId).incrementAndGet()
         noteUnlockSeq(noteId).incrementAndGet()
@@ -1078,6 +1271,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lockAllNotes() {
+        cancelAllPendingV1OrTimerSaves(clearAll = false)
         activeV1SessionGenerations.clear()
         uiGlobalSessionEpoch.incrementAndGet()
         repository.lockAllNotes()
@@ -1101,6 +1295,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         autoLockJob?.cancel()
+        cancelAllPendingV1OrTimerSaves(clearAll = true)
         activeV1SessionGenerations.clear()
         uiGlobalSessionEpoch.incrementAndGet()
         clearBodyHistory()
@@ -1294,12 +1489,20 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 format = nextFormat
             )
         }
+        val isProtectedV1 = note.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && note.isLocked
         persistNoteMutation(
             noteId = noteId,
             initialNote = note,
             mutation = ::applySnap,
-            afterSuccess = { _editorRevision.value += 1 }
+            afterSuccess = if (isProtectedV1) {
+                { _editorRevision.value += 1 }
+            } else {
+                null
+            }
         )
+        if (!isProtectedV1) {
+            _editorRevision.value += 1
+        }
     }
 
     fun undoBody(noteId: String) {
@@ -1335,6 +1538,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun saveBackupToDevice(name: String, folder: String) {
         registerUserActivity()
         viewModelScope.launch {
+            flushAllPendingNoteSaves()
             val result: BackupActionResult = withContext(Dispatchers.IO) {
                 BackupManager.saveBackupToDevice(
                     getApplication(),
@@ -1353,6 +1557,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         registerUserActivity()
         viewModelScope.launch {
             val result: BackupActionResult = try {
+                flushAllPendingNoteSaves()
                 withContext(Dispatchers.IO) {
                     val entities = repository.getAllNoteEntitiesOnce()
                     BackupManager.saveEncryptedBackupToDevice(
@@ -1375,6 +1580,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun createShareBackupIntent(name: String, onReady: (Intent?) -> Unit) {
         registerUserActivity()
         viewModelScope.launch {
+            flushAllPendingNoteSaves()
             when (val result = withContext(Dispatchers.IO) {
                 BackupManager.prepareShareBackup(
                     getApplication(),
@@ -1395,6 +1601,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         registerUserActivity()
         viewModelScope.launch {
             val result = try {
+                flushAllPendingNoteSaves()
                 withContext(Dispatchers.IO) {
                     val entities = repository.getAllNoteEntitiesOnce()
                     BackupManager.prepareShareEncryptedBackup(
@@ -1554,6 +1761,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
+        private const val TYPING_SAVE_DEBOUNCE_MS = 180L
         private const val PROTECTED_SESSION_LOST_MESSAGE =
             "A sessão protegida foi encerrada ou a nota foi atualizada em outra operação. Desbloqueie novamente antes de editar."
 

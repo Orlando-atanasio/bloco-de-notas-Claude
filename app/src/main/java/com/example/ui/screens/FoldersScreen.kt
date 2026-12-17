@@ -707,8 +707,9 @@ fun FoldersScreen(
                 if (isSearchOpen && sidebarSearchQuery.isNotBlank()) {
                     val folderResults = getFolderSearchResults(sidebarSearchQuery)
                     val searchResults = getSearchResults(sidebarSearchQuery)
-                    item {
-                        if (folderResults.isNotEmpty()) {
+
+                    if (folderResults.isNotEmpty()) {
+                        item(key = "sidebar_search_folders_header") {
                             Text(
                                 text = "PASTAS (${folderResults.size})",
                                 fontSize = 13.sp,
@@ -717,63 +718,75 @@ fun FoldersScreen(
                                 letterSpacing = 0.8.sp,
                                 modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 8.dp)
                             )
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = AnoteColors.BgCard,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
-                            ) {
-                                Column {
-                                    folderResults.forEachIndexed { idx, folder ->
-                                        val isSys = folder.id == "all" || folder.id == "notas"
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { onSelectFolder(folder.id) }
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                                .testTag("sidebar_search_folder_${folder.id}"),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            AppleFolderIcon(
-                                                modifier = Modifier.size(22.dp),
-                                                color = AnoteColors.BrandGreen,
-                                                filled = isSys
-                                            )
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Text(
-                                                text = folder.name,
-                                                fontSize = 16.sp,
-                                                color = AnoteColors.TextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Text(
-                                                text = getFolderNoteCount(folder.id).toString(),
-                                                fontSize = 15.sp,
-                                                color = AnoteColors.TextSecondary
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                contentDescription = null,
-                                                tint = AnoteColors.TextTertiary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        if (idx < folderResults.lastIndex) {
-                                            HorizontalDivider(
-                                                color = AnoteColors.Divider,
-                                                modifier = Modifier.padding(horizontal = 16.dp)
-                                            )
-                                        }
+                        }
+                        itemsIndexed(
+                            items = folderResults,
+                            key = { _, folder -> "sidebar_search_folder_${folder.id}" }
+                        ) { idx, folder ->
+                            val isFirst = idx == 0
+                            val isLast = idx == folderResults.lastIndex
+                            val isSys = folder.id == "all" || folder.id == "notas"
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .folderCardRowChrome(
+                                            isFirst = isFirst,
+                                            isLast = isLast,
+                                            borderColor = AnoteColors.Divider,
+                                            backgroundColor = AnoteColors.BgCard
+                                        )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onSelectFolder(folder.id) }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                            .testTag("sidebar_search_folder_${folder.id}"),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AppleFolderIcon(
+                                            modifier = Modifier.size(22.dp),
+                                            color = AnoteColors.BrandGreen,
+                                            filled = isSys
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text(
+                                            text = folder.name,
+                                            fontSize = 16.sp,
+                                            color = AnoteColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = getFolderNoteCount(folder.id).toString(),
+                                            fontSize = 15.sp,
+                                            color = AnoteColors.TextSecondary
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = AnoteColors.TextTertiary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    if (!isLast) {
+                                        HorizontalDivider(
+                                            color = AnoteColors.Divider,
+                                            modifier = Modifier.padding(horizontal = 16.dp)
+                                        )
                                     }
                                 }
+                                if (isLast) {
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                }
                             }
-                            Spacer(modifier = Modifier.height(14.dp))
                         }
+                    }
 
+                    item(key = "sidebar_search_notes_header") {
                         Text(
                             text = "NOTAS (${searchResults.size})",
                             fontSize = 13.sp,
@@ -782,7 +795,10 @@ fun FoldersScreen(
                             letterSpacing = 0.8.sp,
                             modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 8.dp)
                         )
-                        if (searchResults.isEmpty() && folderResults.isEmpty()) {
+                    }
+
+                    if (searchResults.isEmpty() && folderResults.isEmpty()) {
+                        item(key = "sidebar_search_empty") {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = AnoteColors.BgCard,
@@ -800,104 +816,118 @@ fun FoldersScreen(
                                         .padding(vertical = 28.dp, horizontal = 16.dp)
                                 )
                             }
-                        } else if (searchResults.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = AnoteColors.BgCard,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
-                            ) {
-                                Column {
-                                    searchResults.forEachIndexed { idx, note ->
-                                        val folderName = folders.firstOrNull { it.id == note.folderId }?.name ?: "Notas"
-                                        val timeLabel = NotesViewModel.formatTime(note.updatedAt, note.timeFormatted)
-                                        val preview = if (note.isLockedClosed) {
-                                            "Nota Bloqueada"
-                                        } else {
-                                            note.body.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
-                                                ?: note.checklist?.firstOrNull()?.text
-                                                ?: "Nenhum texto adicional"
-                                        }
+                        }
+                    } else if (searchResults.isNotEmpty()) {
+                        itemsIndexed(
+                            items = searchResults,
+                            key = { _, note -> "sidebar_search_note_${note.id}" }
+                        ) { idx, note ->
+                            val isFirst = idx == 0
+                            val isLast = idx == searchResults.lastIndex
+                            val folderName = folders.firstOrNull { it.id == note.folderId }?.name ?: "Notas"
+                            val timeLabel = NotesViewModel.formatTime(note.updatedAt, note.timeFormatted)
+                            val preview = if (note.isLockedClosed) {
+                                "Nota Bloqueada"
+                            } else {
+                                note.body.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+                                    ?: note.checklist?.firstOrNull()?.text
+                                    ?: "Nenhum texto adicional"
+                            }
 
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { onOpenNote(note) }
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                if (note.isPinned) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.PushPin,
-                                                        contentDescription = null,
-                                                        tint = AnoteColors.OrangePin,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                }
-                                                if (note.isLockedClosed) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Lock,
-                                                        contentDescription = null,
-                                                        tint = AnoteColors.AmberDark,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                }
-                                                Text(
-                                                    text = note.displayListTitle(),
-                                                    fontSize = 16.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = AnoteColors.TextPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    text = "$timeLabel  ·  ",
-                                                    fontSize = 13.sp,
-                                                    color = AnoteColors.TextSecondary
-                                                )
-                                                Text(
-                                                    text = preview,
-                                                    fontSize = 13.sp,
-                                                    color = AnoteColors.TextSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                val isSysFolder = note.folderId == "all" || note.folderId == "notas"
-                                                AppleFolderIcon(
-                                                    modifier = Modifier.size(14.dp),
-                                                    color = AnoteColors.BrandGreen,
-                                                    filled = isSysFolder
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .folderCardRowChrome(
+                                            isFirst = isFirst,
+                                            isLast = isLast,
+                                            borderColor = AnoteColors.Divider,
+                                            backgroundColor = AnoteColors.BgCard
+                                        )
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onOpenNote(note) }
+                                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (note.isPinned) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.PushPin,
+                                                    contentDescription = null,
+                                                    tint = AnoteColors.OrangePin,
+                                                    modifier = Modifier.size(14.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text(
-                                                    text = folderName,
-                                                    fontSize = 12.sp,
-                                                    color = AnoteColors.TextSecondary
-                                                )
                                             }
+                                            if (note.isLockedClosed) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Lock,
+                                                    contentDescription = null,
+                                                    tint = AnoteColors.AmberDark,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                            }
+                                            Text(
+                                                text = note.displayListTitle(),
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = AnoteColors.TextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
                                         }
-                                        if (idx < searchResults.lastIndex) {
-                                            HorizontalDivider(
-                                                color = AnoteColors.Divider,
-                                                modifier = Modifier.padding(start = 16.dp)
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "$timeLabel  ·  ",
+                                                fontSize = 13.sp,
+                                                color = AnoteColors.TextSecondary
+                                            )
+                                            Text(
+                                                text = preview,
+                                                fontSize = 13.sp,
+                                                color = AnoteColors.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            val isSysFolder = note.folderId == "all" || note.folderId == "notas"
+                                            AppleFolderIcon(
+                                                modifier = Modifier.size(14.dp),
+                                                color = AnoteColors.BrandGreen,
+                                                filled = isSysFolder
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = folderName,
+                                                fontSize = 12.sp,
+                                                color = AnoteColors.TextSecondary
                                             )
                                         }
                                     }
+                                    if (!isLast) {
+                                        HorizontalDivider(
+                                            color = AnoteColors.Divider,
+                                            modifier = Modifier.padding(start = 16.dp)
+                                        )
+                                    }
+                                }
+                                if (isLast) {
+                                    Spacer(modifier = Modifier.height(16.dp))
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
+                    } else {
+                        item(key = "sidebar_search_bottom_spacer") {
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
                     }
                 }
 

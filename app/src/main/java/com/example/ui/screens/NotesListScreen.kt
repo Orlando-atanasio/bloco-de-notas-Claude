@@ -3,7 +3,6 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -60,7 +61,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,16 +69,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +92,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.model.Folder
 import com.example.data.model.Note
 import com.example.ui.components.AppWatermark
@@ -332,7 +339,7 @@ fun NotesListScreen(
                         Spacer(modifier = Modifier.width(48.dp))
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                text = "${notes.size} ${if (notes.size == 1) "Nota" else "Notas"}",
+                                text = "${uniqueNotes.size} ${if (uniqueNotes.size == 1) "Nota" else "Notas"}",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = AnoteColors.TextSecondary,
@@ -360,7 +367,7 @@ fun NotesListScreen(
                                         modifier = Modifier.size(13.dp)
                                     )
                                 }
-                            } else if (isTrash && notes.isNotEmpty()) {
+                            } else if (isTrash && uniqueNotes.isNotEmpty()) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
@@ -602,7 +609,7 @@ fun NotesListScreen(
                     }
 
                     if (pinnedNotes.isNotEmpty()) {
-                        item {
+                        item(key = "list_header_pinned") {
                             Text(
                                 text = "Fixadas",
                                 fontSize = 12.sp,
@@ -610,25 +617,52 @@ fun NotesListScreen(
                                 color = AnoteColors.TextSecondary,
                                 modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                             )
-                            NoteGroupCard(
-                                notes = pinnedNotes,
-                                isTrash = false,
-                                isSelectionMode = isSelectionMode,
-                                selectedIds = selectedNoteIds,
-                                folderNameOf = ::folderNameOf,
-                                onOpenNote = onOpenNote,
-                                onToggleSelect = onToggleSelectNote,
-                                onTogglePin = onTogglePin,
-                                onRestoreNote = onRestoreNote,
-                                onPurgeNote = onPurgeNote
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                        itemsIndexed(
+                            items = pinnedNotes,
+                            key = { _, note -> "list_pinned_${note.id}" }
+                        ) { idx, note ->
+                            val isFirst = idx == 0
+                            val isLast = idx == pinnedNotes.lastIndex
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .noteCardRowChrome(
+                                            isFirst = isFirst,
+                                            isLast = isLast,
+                                            borderColor = AnoteColors.Divider,
+                                            backgroundColor = AnoteColors.BgCard.copy(alpha = 0.88f)
+                                        )
+                                ) {
+                                    SwipeableNoteRow(
+                                        note = note,
+                                        folderName = folderNameOf(note.folderId),
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = selectedNoteIds.contains(note.id),
+                                        onClick = {
+                                            if (isSelectionMode) onToggleSelectNote(note.id)
+                                            else onOpenNote(note)
+                                        },
+                                        onTogglePin = { onTogglePin(note.id) }
+                                    )
+                                    if (!isLast) {
+                                        HorizontalDivider(
+                                            color = AnoteColors.Divider,
+                                            modifier = Modifier.padding(start = if (isSelectionMode) 48.dp else 16.dp)
+                                        )
+                                    }
+                                }
+                                if (isLast) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                }
+                            }
                         }
                     }
 
                     if (groupedNotes.isNotEmpty()) {
                         groupedNotes.forEach { (groupTitle, itemsList) ->
-                            item(key = "list_group_$groupTitle") {
+                            item(key = "list_header_$groupTitle") {
                                 Text(
                                     text = groupTitle,
                                     fontSize = 12.sp,
@@ -636,19 +670,54 @@ fun NotesListScreen(
                                     color = AnoteColors.TextSecondary,
                                     modifier = Modifier.padding(start = 4.dp, bottom = 4.dp)
                                 )
-                                NoteGroupCard(
-                                    notes = itemsList,
-                                    isTrash = isTrash,
-                                    isSelectionMode = isSelectionMode,
-                                    selectedIds = selectedNoteIds,
-                                    folderNameOf = ::folderNameOf,
-                                    onOpenNote = onOpenNote,
-                                    onToggleSelect = onToggleSelectNote,
-                                    onTogglePin = onTogglePin,
-                                    onRestoreNote = onRestoreNote,
-                                    onPurgeNote = onPurgeNote
-                                )
-                                Spacer(modifier = Modifier.height(10.dp))
+                            }
+                            itemsIndexed(
+                                items = itemsList,
+                                key = { _, note -> "list_${groupTitle}_${note.id}" }
+                            ) { idx, note ->
+                                val isFirst = idx == 0
+                                val isLast = idx == itemsList.lastIndex
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .noteCardRowChrome(
+                                                isFirst = isFirst,
+                                                isLast = isLast,
+                                                borderColor = AnoteColors.Divider,
+                                                backgroundColor = AnoteColors.BgCard.copy(alpha = 0.88f)
+                                            )
+                                    ) {
+                                        if (isTrash) {
+                                            TrashNoteRow(
+                                                note = note,
+                                                onRestore = { onRestoreNote(note.id) },
+                                                onPurge = { onPurgeNote(note.id) }
+                                            )
+                                        } else {
+                                            SwipeableNoteRow(
+                                                note = note,
+                                                folderName = folderNameOf(note.folderId),
+                                                isSelectionMode = isSelectionMode,
+                                                isSelected = selectedNoteIds.contains(note.id),
+                                                onClick = {
+                                                    if (isSelectionMode) onToggleSelectNote(note.id)
+                                                    else onOpenNote(note)
+                                                },
+                                                onTogglePin = { onTogglePin(note.id) }
+                                            )
+                                        }
+                                        if (!isLast) {
+                                            HorizontalDivider(
+                                                color = AnoteColors.Divider,
+                                                modifier = Modifier.padding(start = if (isSelectionMode) 48.dp else 16.dp)
+                                            )
+                                        }
+                                    }
+                                    if (isLast) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                    }
+                                }
                             }
                         }
                     } else if (pinnedNotes.isEmpty() && matchingFolders.isEmpty()) {
@@ -842,9 +911,13 @@ fun NotesListScreen(
                     color = AnoteColors.BgCard,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    val movable = folders.filter { !it.isSystemRoot && it.id != "trash" }
-                    Column {
-                        movable.forEachIndexed { idx, f ->
+                    val movable = remember(folders) { folders.filter { !it.isSystemRoot && it.id != "trash" } }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 340.dp)
+                    ) {
+                        itemsIndexed(movable, key = { _, f -> f.id }) { idx, f ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -915,61 +988,6 @@ private fun NotesFolderTitleHeader(
 }
 
 @Composable
-private fun NoteGroupCard(
-    notes: List<Note>,
-    isTrash: Boolean,
-    isSelectionMode: Boolean,
-    selectedIds: Set<String>,
-    folderNameOf: (String) -> String,
-    onOpenNote: (Note) -> Unit,
-    onToggleSelect: (String) -> Unit,
-    onTogglePin: (String) -> Unit,
-    onRestoreNote: (String) -> Unit,
-    onPurgeNote: (String) -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = AnoteColors.BgCard.copy(alpha = 0.88f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, AnoteColors.Divider, RoundedCornerShape(10.dp))
-            .clip(RoundedCornerShape(10.dp))
-    ) {
-        Column {
-            notes.forEachIndexed { idx, note ->
-                key(note.id) {
-                    if (isTrash) {
-                        TrashNoteRow(
-                            note = note,
-                            onRestore = { onRestoreNote(note.id) },
-                            onPurge = { onPurgeNote(note.id) }
-                        )
-                    } else {
-                        SwipeableNoteRow(
-                            note = note,
-                            folderName = folderNameOf(note.folderId),
-                            isSelectionMode = isSelectionMode,
-                            isSelected = selectedIds.contains(note.id),
-                            onClick = {
-                                if (isSelectionMode) onToggleSelect(note.id)
-                                else onOpenNote(note)
-                            },
-                            onTogglePin = { onTogglePin(note.id) }
-                        )
-                    }
-                    if (idx < notes.lastIndex) {
-                        HorizontalDivider(
-                            color = AnoteColors.Divider,
-                            modifier = Modifier.padding(start = if (isSelectionMode) 48.dp else 16.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun TrashNoteRow(
     note: Note,
     onRestore: () -> Unit,
@@ -986,10 +1004,18 @@ private fun TrashNoteRow(
     val showLines = note.pageBackground == "lines"
     val lineColor = remember(accentColor) { accentColor?.copy(alpha = 0.24f) ?: AnoteColors.Divider }
 
+    val context = LocalContext.current
     Box(modifier = Modifier.fillMaxWidth()) {
         if (wallpaper != null) {
-            Image(
-                painter = painterResource(id = wallpaper.drawableRes),
+            val wallpaperReq = remember(wallpaper.drawableRes) {
+                ImageRequest.Builder(context)
+                    .data(wallpaper.drawableRes)
+                    .size(600, 240)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = wallpaperReq,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize()
@@ -1130,14 +1156,22 @@ private fun SwipeableNoteRow(
             }
         }
 
+        val context = LocalContext.current
         Box(
             modifier = Modifier
                 .offset { IntOffset(animatedOffset.roundToInt(), 0) }
                 .fillMaxWidth()
         ) {
             if (wallpaper != null) {
-                Image(
-                    painter = painterResource(id = wallpaper.drawableRes),
+                val wallpaperReq = remember(wallpaper.drawableRes) {
+                    ImageRequest.Builder(context)
+                        .data(wallpaper.drawableRes)
+                        .size(600, 240)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = wallpaperReq,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.matchParentSize()
@@ -1341,10 +1375,18 @@ private fun GalleryNoteCard(
             .clickable(enabled = !isTrash, onClick = onOpen)
             .testTag("note_grid_card_${note.id}")
     ) {
+        val context = LocalContext.current
         Box(modifier = Modifier.fillMaxSize()) {
             if (wallpaper != null) {
-                Image(
-                    painter = painterResource(id = wallpaper.drawableRes),
+                val wallpaperReq = remember(wallpaper.drawableRes) {
+                    ImageRequest.Builder(context)
+                        .data(wallpaper.drawableRes)
+                        .size(320, 320)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = wallpaperReq,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.matchParentSize()
@@ -1475,14 +1517,20 @@ private fun GalleryNoteCard(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = AnoteColors.AmberDark,
-                        modifier = Modifier.clickable(onClick = onRestore)
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onRestore)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
                     )
                     Text(
                         text = "Apagar",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = AnoteColors.RedDelete,
-                        modifier = Modifier.clickable(onClick = onPurge)
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable(onClick = onPurge)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
                     )
                 }
             } else {
@@ -1495,4 +1543,99 @@ private fun GalleryNoteCard(
         }
         }
     }
+}
+
+private fun Modifier.noteCardRowChrome(
+    isFirst: Boolean,
+    isLast: Boolean,
+    borderColor: Color,
+    backgroundColor: Color
+): Modifier {
+    val radius = 10.dp
+    val baseModifier = if (isFirst || isLast) {
+        this.clip(
+            RoundedCornerShape(
+                topStart = if (isFirst) radius else 0.dp,
+                topEnd = if (isFirst) radius else 0.dp,
+                bottomStart = if (isLast) radius else 0.dp,
+                bottomEnd = if (isLast) radius else 0.dp
+            )
+        )
+    } else {
+        this
+    }
+    return baseModifier
+        .background(backgroundColor)
+        .drawWithCache {
+            val strokePx = 1.dp.toPx()
+            val w = size.width
+            val h = size.height
+            if (w <= strokePx || h <= strokePx) {
+                return@drawWithCache onDrawBehind {}
+            }
+            val half = strokePx / 2f
+            val maxR = ((minOf(w, h) - strokePx) / 2f).coerceAtLeast(0f)
+            val r = radius.toPx().coerceIn(0f, maxR)
+            val stroke = Stroke(width = strokePx)
+            when {
+                isFirst && isLast -> {
+                    val topLeft = Offset(half, half)
+                    val rectSize = Size((w - strokePx).coerceAtLeast(0f), (h - strokePx).coerceAtLeast(0f))
+                    val corner = CornerRadius(r, r)
+                    onDrawBehind {
+                        drawRoundRect(
+                            color = borderColor,
+                            topLeft = topLeft,
+                            size = rectSize,
+                            cornerRadius = corner,
+                            style = stroke
+                        )
+                    }
+                }
+                isFirst -> {
+                    val path = Path().apply {
+                        moveTo(half, h)
+                        lineTo(half, half + r)
+                        if (r > 0f) {
+                            arcTo(Rect(half, half, half + 2 * r, half + 2 * r), 180f, 90f, false)
+                        }
+                        lineTo(w - r - half, half)
+                        if (r > 0f) {
+                            arcTo(Rect(w - 2 * r - half, half, w - half, half + 2 * r), 270f, 90f, false)
+                        }
+                        lineTo(w - half, h)
+                    }
+                    onDrawBehind {
+                        drawPath(path, color = borderColor, style = stroke)
+                    }
+                }
+                isLast -> {
+                    val path = Path().apply {
+                        moveTo(half, 0f)
+                        lineTo(half, h - r - half)
+                        if (r > 0f) {
+                            arcTo(Rect(half, h - 2 * r - half, half + 2 * r, h - half), 180f, -90f, false)
+                        }
+                        lineTo(w - r - half, h - half)
+                        if (r > 0f) {
+                            arcTo(Rect(w - 2 * r - half, h - 2 * r - half, w - half, h - half), 90f, -90f, false)
+                        }
+                        lineTo(w - half, 0f)
+                    }
+                    onDrawBehind {
+                        drawPath(path, color = borderColor, style = stroke)
+                    }
+                }
+                else -> {
+                    val leftStart = Offset(half, 0f)
+                    val leftEnd = Offset(half, h)
+                    val rightStart = Offset(w - half, 0f)
+                    val rightEnd = Offset(w - half, h)
+                    onDrawBehind {
+                        drawLine(borderColor, leftStart, leftEnd, strokeWidth = strokePx)
+                        drawLine(borderColor, rightStart, rightEnd, strokeWidth = strokePx)
+                    }
+                }
+            }
+        }
 }

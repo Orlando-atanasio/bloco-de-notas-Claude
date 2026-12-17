@@ -35,6 +35,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -129,44 +132,100 @@ class NotesRepository @VisibleForTesting internal constructor(
         private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
     }
 
-    val foldersFlow: Flow<List<Folder>> = folderDao.observeAll().combine(MutableStateFlow(Unit)) { list, _ ->
-        list.map { it.toDomain() }
-    }
+    private data class CachedMappedNote(
+        val entity: NoteEntity,
+        val isUnlockedTemp: Boolean,
+        val payload: ProtectedNotePayloadV1?,
+        val domainNote: Note
+    )
 
-    val notesFlow: Flow<List<Note>> = combine(
-        noteDao.observeAll(),
-        unlockedPayloads,
-        unlockedLegacyIds
-    ) { entities, _, legacyUnlocked ->
-        val result = ArrayList<Note>(entities.size)
+    val foldersFlow: Flow<List<Folder>> = folderDao.observeAll()
+        .map { list -> list.map { it.toDomain() } }
 
-        for (entity in entities) {
-            if (
-                entity.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 &&
-                entity.isLocked
-            ) {
-                val resolved = resolveVerifiedV1ReadSession(entity)
-                val freshEntity = resolved.entity ?: continue
+    val notesFlow: Flow<List<Note>> = flow {
+        val domainCache = HashMap<String, CachedMappedNote>()
+        combine(
+            noteDao.observeAll(),
+            unlockedPayloads,
+            unlockedLegacyIds
+        ) { entities, _, legacyUnlocked ->
+            suspend fun mapEntities(): List<Note> {
+                val result = ArrayList<Note>(entities.size)
+                val seenIds = HashSet<String>(entities.size * 2)
 
-                result.add(
-                    NoteProtectionCoordinator.toDomainNote(
-                        entity = freshEntity,
-                        isUnlockedTemp = resolved.payload != null,
-                        decryptedPayload = resolved.payload
-                    )
-                )
-            } else {
-                result.add(
-                    NoteProtectionCoordinator.toDomainNote(
-                        entity = entity,
-                        isUnlockedTemp = legacyUnlocked.contains(entity.id),
-                        decryptedPayload = null
-                    )
-                )
+                for (entity in entities) {
+                    if (
+                        entity.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 &&
+                        entity.isLocked
+                    ) {
+                        val resolved = resolveVerifiedV1ReadSession(entity)
+                        val freshEntity = resolved.entity ?: continue
+                        val isUnlockedTemp = resolved.payload != null
+                        seenIds.add(freshEntity.id)
+                        val cached = domainCache[freshEntity.id]
+                        val mapped = if (
+                            cached != null &&
+                            cached.entity == freshEntity &&
+                            cached.isUnlockedTemp == isUnlockedTemp &&
+                            cached.payload == resolved.payload
+                        ) {
+                            cached.domainNote
+                        } else {
+                            NoteProtectionCoordinator.toDomainNote(
+                                entity = freshEntity,
+                                isUnlockedTemp = isUnlockedTemp,
+                                decryptedPayload = resolved.payload
+                            ).also { note ->
+                                domainCache[freshEntity.id] = CachedMappedNote(
+                                    entity = freshEntity,
+                                    isUnlockedTemp = isUnlockedTemp,
+                                    payload = resolved.payload,
+                                    domainNote = note
+                                )
+                            }
+                        }
+                        result.add(mapped)
+                    } else {
+                        val isUnlockedTemp = legacyUnlocked.contains(entity.id)
+                        seenIds.add(entity.id)
+                        val cached = domainCache[entity.id]
+                        val mapped = if (
+                            cached != null &&
+                            cached.entity == entity &&
+                            cached.isUnlockedTemp == isUnlockedTemp &&
+                            cached.payload == null
+                        ) {
+                            cached.domainNote
+                        } else {
+                            NoteProtectionCoordinator.toDomainNote(
+                                entity = entity,
+                                isUnlockedTemp = isUnlockedTemp,
+                                decryptedPayload = null
+                            ).also { note ->
+                                domainCache[entity.id] = CachedMappedNote(
+                                    entity = entity,
+                                    isUnlockedTemp = isUnlockedTemp,
+                                    payload = null,
+                                    domainNote = note
+                                )
+                            }
+                        }
+                        result.add(mapped)
+                    }
+                }
+
+                if (domainCache.size > seenIds.size) {
+                    domainCache.keys.retainAll(seenIds)
+                }
+                return result
             }
-        }
 
-        result
+            if (entities.size > 4) {
+                withContext(Dispatchers.Default) { mapEntities() }
+            } else {
+                mapEntities()
+            }
+        }.collect { emit(it) }
     }
 
     val userProfileFlow: Flow<UserProfile> = prefs.userProfileFlow
@@ -260,8 +319,10 @@ class NotesRepository @VisibleForTesting internal constructor(
                 isPinned = false,
                 isLocked = false
             )
-            folderDao.insertAll(initialFolders)
-            noteDao.upsert(welcomeNote.toEntity())
+            db.withTransaction {
+                folderDao.insertAll(initialFolders)
+                noteDao.upsert(welcomeNote.toEntity())
+            }
             prefs.markSeeded()
             prefs.markStarterFoldersV2()
             prefs.markStarterFoldersV3()
@@ -1697,6 +1758,17 @@ class NotesRepository @VisibleForTesting internal constructor(
                 sessionVault.hasActiveSession(noteId)
             val activeLegacy = unlockedLegacyIds.value.contains(noteId)
             return activeV1 || activeLegacy
+        }
+    }
+
+    fun isSessionGenerationActive(noteId: String, expectedSessionGeneration: Long): Boolean {
+        if (expectedSessionGeneration <= 0L) return false
+        synchronized(sessionLock) {
+            if (isVaultClosed) return false
+            return noteSessionGenerations[noteId] == expectedSessionGeneration &&
+                unlockedPayloads.value.containsKey(noteId) &&
+                !noteSessionEnvelopeFingerprints[noteId].isNullOrBlank() &&
+                sessionVault.hasActiveSession(noteId)
         }
     }
 

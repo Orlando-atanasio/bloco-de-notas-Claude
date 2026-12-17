@@ -30,7 +30,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -38,8 +42,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.TableData
@@ -93,6 +99,14 @@ fun TableEditorCard(
                                     .background(if (AnoteColors.isDark) AnoteColors.BgAccessory else AnoteColors.BgGrouped)
                             ) {
                                 table.headers.forEachIndexed { colIndex, header ->
+                                    var headerTfv by remember(table.id, colIndex) {
+                                        mutableStateOf(TextFieldValue(header, TextRange(header.length)))
+                                    }
+                                    LaunchedEffect(header) {
+                                        if (headerTfv.text != header) {
+                                            headerTfv = TextFieldValue(header, TextRange(header.length))
+                                        }
+                                    }
                                     val cellWidthModifier = if (fitsAvailableWidth) {
                                         Modifier.weight(1f)
                                     } else {
@@ -104,7 +118,7 @@ fun TableEditorCard(
                                             .border(0.8.dp, AnoteColors.Divider)
                                             .padding(8.dp)
                                     ) {
-                                        if (header.isEmpty()) {
+                                        if (headerTfv.text.isEmpty()) {
                                             Text(
                                                 text = "Coluna ${colIndex + 1}",
                                                 fontSize = 15.sp,
@@ -113,11 +127,15 @@ fun TableEditorCard(
                                             )
                                         }
                                         BasicTextField(
-                                            value = header,
+                                            value = headerTfv,
                                             onValueChange = { next ->
                                                 if (!enabled) return@BasicTextField
-                                                val nextHeaders = table.headers.toMutableList().apply { set(colIndex, next) }
-                                                onChange(table.copy(headers = nextHeaders), "table_typing")
+                                                val textChanged = next.text != headerTfv.text
+                                                headerTfv = next
+                                                if (textChanged) {
+                                                    val nextHeaders = table.headers.toMutableList().apply { set(colIndex, next.text) }
+                                                    onChange(table.copy(headers = nextHeaders), "table_typing")
+                                                }
                                             },
                                             readOnly = !enabled,
                                             textStyle = TextStyle(
@@ -141,6 +159,14 @@ fun TableEditorCard(
                                 ) {
                                     for (colIndex in 0 until colCount) {
                                         val cell = row.getOrElse(colIndex) { "" }
+                                        var cellTfv by remember(table.id, rowIndex, colIndex) {
+                                            mutableStateOf(TextFieldValue(cell, TextRange(cell.length)))
+                                        }
+                                        LaunchedEffect(cell) {
+                                            if (cellTfv.text != cell) {
+                                                cellTfv = TextFieldValue(cell, TextRange(cell.length))
+                                            }
+                                        }
                                         val cellWidthModifier = if (fitsAvailableWidth) {
                                             Modifier.weight(1f)
                                         } else {
@@ -154,15 +180,19 @@ fun TableEditorCard(
                                                 .padding(8.dp)
                                         ) {
                                             BasicTextField(
-                                                value = cell,
+                                                value = cellTfv,
                                                 onValueChange = { next ->
                                                     if (!enabled) return@BasicTextField
-                                                    val normalizedRow = List(colCount) { idx -> row.getOrElse(idx) { "" } }
-                                                    val nextRows = table.rows.mapIndexed { rIdx, r ->
-                                                        if (rIdx == rowIndex) normalizedRow.mapIndexed { cIdx, c -> if (cIdx == colIndex) next else c }
-                                                        else r
+                                                    val textChanged = next.text != cellTfv.text
+                                                    cellTfv = next
+                                                    if (textChanged) {
+                                                        val normalizedRow = List(colCount) { idx -> row.getOrElse(idx) { "" } }
+                                                        val nextRows = table.rows.mapIndexed { rIdx, r ->
+                                                            if (rIdx == rowIndex) normalizedRow.mapIndexed { cIdx, c -> if (cIdx == colIndex) next.text else c }
+                                                            else r
+                                                        }
+                                                        onChange(table.copy(rows = nextRows), "table_typing")
                                                     }
-                                                    onChange(table.copy(rows = nextRows), "table_typing")
                                                 },
                                                 readOnly = !enabled,
                                                 textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),

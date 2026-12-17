@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,7 +14,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,12 +24,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -242,7 +245,11 @@ fun AnoteVoceRoot(
                             onShareBackup = { name ->
                                 viewModel.createShareBackupIntent(name) { intent ->
                                     if (intent != null) {
-                                        context.startActivity(intent)
+                                        try {
+                                            context.startActivity(intent)
+                                        } catch (_: ActivityNotFoundException) {
+                                            viewModel.showToast("Nenhum aplicativo disponível para compartilhar.")
+                                        }
                                     } else {
                                         viewModel.showToast("Não foi possível compartilhar o backup.")
                                     }
@@ -256,7 +263,11 @@ fun AnoteVoceRoot(
                             onShareEncryptedBackup = { name, pwd ->
                                 viewModel.createShareEncryptedBackupIntent(name, pwd) { intent ->
                                     if (intent != null) {
-                                        context.startActivity(intent)
+                                        try {
+                                            context.startActivity(intent)
+                                        } catch (_: ActivityNotFoundException) {
+                                            viewModel.showToast("Nenhum aplicativo disponível para compartilhar.")
+                                        }
                                     } else {
                                         viewModel.showToast("Não foi possível compartilhar o backup.")
                                     }
@@ -362,7 +373,10 @@ fun AnoteVoceRoot(
                         onNewNote = { viewModel.createNewNote(currentFolderId) },
                         onUndo = { viewModel.undoBody(activeNote.id) },
                         onRedo = { viewModel.redoBody(activeNote.id) },
-                        onShowToast = { msg -> viewModel.showToast(msg) }
+                        onShowToast = { msg -> viewModel.showToast(msg) },
+                        onUpdateChecklistTyping = { list, checklistPos ->
+                            viewModel.updateNoteChecklist(activeNote.id, list, checklistPos, isTyping = true)
+                        }
                     )
                 } else {
                     LaunchedEffect(viewMode) {
@@ -471,8 +485,12 @@ private fun ShareTargetFolderSheet(
                 color = AnoteColors.BgCard,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
-                    folders.forEachIndexed { idx, f ->
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                ) {
+                    itemsIndexed(folders, key = { _, f -> f.id }) { idx, f ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -510,24 +528,39 @@ private fun ShareTargetFolderSheet(
 @Stable
 private class AnoteDrawerState(initialOpen: Boolean = false) {
     val progress = Animatable(if (initialOpen) 1f else 0f)
+    var dragFraction by mutableStateOf<Float?>(null)
+        private set
     var targetOpen by mutableStateOf(initialOpen)
         private set
 
+    val currentFraction: Float
+        get() = dragFraction ?: progress.value
+
     val isOpen: Boolean
-        get() = targetOpen || progress.value > 0.01f
+        get() = targetOpen || currentFraction > 0.01f
+
+    fun snapDrag(fraction: Float) {
+        dragFraction = fraction.coerceIn(0f, 1f)
+    }
 
     suspend fun open() {
+        val from = dragFraction
+        if (from != null) {
+            progress.snapTo(from)
+            dragFraction = null
+        }
         targetOpen = true
         progress.animateTo(1f, tween(durationMillis = 240))
     }
 
     suspend fun close() {
+        val from = dragFraction
+        if (from != null) {
+            progress.snapTo(from)
+            dragFraction = null
+        }
         targetOpen = false
         progress.animateTo(0f, tween(durationMillis = 220))
-    }
-
-    suspend fun snapTo(fraction: Float) {
-        progress.snapTo(fraction.coerceIn(0f, 1f))
     }
 }
 
@@ -598,14 +631,14 @@ private fun AnoteSideDrawer(
                             change.consume()
                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                             val width = currentDrawerWidthPx.coerceAtLeast(1f)
-                            val next = (drawerState.progress.value + dragAmount / width).coerceIn(0f, 1f)
-                            scope.launch { drawerState.snapTo(next) }
+                            val next = (drawerState.currentFraction + dragAmount / width).coerceIn(0f, 1f)
+                            drawerState.snapDrag(next)
                         }
                     }
 
                     if (dragActive) {
                         val vx = velocityTracker.calculateVelocity().x
-                        val progress = drawerState.progress.value
+                        val progress = drawerState.currentFraction
                         val shouldOpen = when {
                             vx >= flingVelocityPx -> true
                             vx <= -flingVelocityPx -> false
@@ -620,7 +653,7 @@ private fun AnoteSideDrawer(
     ) {
         content()
 
-        val fraction = drawerState.progress.value
+        val fraction = drawerState.currentFraction
         if (drawerState.targetOpen || fraction > 0.001f) {
             Box(
                 modifier = Modifier
@@ -632,37 +665,68 @@ private fun AnoteSideDrawer(
                         }
                     }
                     .pointerInput(drawerState) {
-                        val velocityTracker = VelocityTracker()
-                        var totalDx = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                totalDx = 0f
-                                velocityTracker.resetTracking()
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                if (!currentGesturesEnabled) return@detectHorizontalDragGestures
-                                change.consume()
-                                totalDx += dragAmount
-                                velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                val width = currentDrawerWidthPx.coerceAtLeast(1f)
-                                val next = (drawerState.progress.value + dragAmount / width).coerceIn(0f, 1f)
-                                scope.launch { drawerState.snapTo(next) }
-                            },
-                            onDragEnd = {
-                                val vx = velocityTracker.calculateVelocity().x
-                                val width = currentDrawerWidthPx.coerceAtLeast(1f)
-                                val progress = drawerState.progress.value
-                                val shouldClose = vx <= -flingVelocityPx || totalDx < -width * 0.14f || progress < 0.85f
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!currentGesturesEnabled) return@awaitEachGesture
+                            val touchSlop = viewConfiguration.touchSlop
+                            var dragActive = false
+                            var totalDx = 0f
+                            var cancelled = false
+                            val velocityTracker = VelocityTracker()
+                            velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (!currentGesturesEnabled) {
+                                    cancelled = true
+                                    break
+                                }
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                if (change == null || !change.pressed) break
+
+                                if (!dragActive) {
+                                    val delta = change.position - down.position
+                                    val absX = abs(delta.x)
+                                    val absY = abs(delta.y)
+                                    if (absY > touchSlop && absY >= absX) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    if (absX > touchSlop && absX > absY) {
+                                        dragActive = true
+                                        val dragAmount = change.positionChange().x
+                                        change.consume()
+                                        totalDx += dragAmount
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        val width = currentDrawerWidthPx.coerceAtLeast(1f)
+                                        val next = (drawerState.currentFraction + dragAmount / width).coerceIn(0f, 1f)
+                                        drawerState.snapDrag(next)
+                                    }
+                                } else {
+                                    val dragAmount = change.positionChange().x
+                                    change.consume()
+                                    totalDx += dragAmount
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val width = currentDrawerWidthPx.coerceAtLeast(1f)
+                                    val next = (drawerState.currentFraction + dragAmount / width).coerceIn(0f, 1f)
+                                    drawerState.snapDrag(next)
+                                }
+                            }
+
+                            if (dragActive) {
+                                val progress = drawerState.currentFraction
+                                val shouldClose = if (cancelled) {
+                                    progress < 0.85f
+                                } else {
+                                    val vx = velocityTracker.calculateVelocity().x
+                                    val width = currentDrawerWidthPx.coerceAtLeast(1f)
+                                    vx <= -flingVelocityPx || totalDx < -width * 0.14f || progress < 0.85f
+                                }
                                 scope.launch {
                                     if (shouldClose) drawerState.close() else drawerState.open()
                                 }
-                            },
-                            onDragCancel = {
-                                scope.launch {
-                                    if (drawerState.progress.value < 0.85f) drawerState.close() else drawerState.open()
-                                }
                             }
-                        )
+                        }
                     }
             )
 
@@ -715,15 +779,15 @@ private fun AnoteSideDrawer(
                                     totalDx += dragAmount
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
                                     val width = currentDrawerWidthPx.coerceAtLeast(1f)
-                                    val next = (drawerState.progress.value + dragAmount / width).coerceIn(0f, 1f)
-                                    scope.launch { drawerState.snapTo(next) }
+                                    val next = (drawerState.currentFraction + dragAmount / width).coerceIn(0f, 1f)
+                                    drawerState.snapDrag(next)
                                 }
                             }
 
                             if (dragActive) {
                                 val vx = velocityTracker.calculateVelocity().x
                                 val width = currentDrawerWidthPx.coerceAtLeast(1f)
-                                val progress = drawerState.progress.value
+                                val progress = drawerState.currentFraction
                                 val shouldClose = vx <= -flingVelocityPx || totalDx < -width * 0.14f || progress < 0.85f
                                 scope.launch {
                                     if (shouldClose) drawerState.close() else drawerState.open()

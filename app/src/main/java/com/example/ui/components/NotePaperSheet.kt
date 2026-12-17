@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,11 +20,13 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,14 +47,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.ui.theme.AnoteColors
 import com.example.utils.RichTextSpans
 
@@ -65,7 +68,6 @@ fun TextColorSheet(
     onDismiss: () -> Unit
 ) {
     var selectedCategory by remember { mutableStateOf(PaperCategory.ALL) }
-    val scrollState = rememberScrollState()
 
     val wallpaperSections = remember(selectedCategory) {
         val categories = when (selectedCategory) {
@@ -178,71 +180,77 @@ fun TextColorSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Column(
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .heightIn(max = 420.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 // Solid page colors section
                 if (selectedCategory == PaperCategory.ALL || selectedCategory == PaperCategory.SOLIDS) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    item(key = "solid_colors_section", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            modifier = Modifier.padding(bottom = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "Página",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AnoteColors.TextSecondary
-                            )
-                            Text(
-                                text = "${PAGE_COLOR_OPTIONS.size} cores",
-                                fontSize = 11.sp,
-                                color = AnoteColors.TextTertiary
-                            )
-                        }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Página",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AnoteColors.TextSecondary
+                                )
+                                Text(
+                                    text = "${PAGE_COLOR_OPTIONS.size} cores",
+                                    fontSize = 11.sp,
+                                    color = AnoteColors.TextTertiary
+                                )
+                            }
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            PAGE_COLOR_OPTIONS.forEachIndexed { idx, c ->
-                                val parsed = RichTextSpans.parseHexColor(c.hex) ?: Color.Yellow
-                                val active = pageColor.equals(c.hex, ignoreCase = true)
-                                val isLightSwatch = parsed.luminance() > 0.72f
-                                Box(
-                                    modifier = Modifier
-                                        .testTag("page_color_option_$idx")
-                                        .size(40.dp)
-                                        .shadow(if (active) 3.dp else 1.5.dp, CircleShape)
-                                        .clip(CircleShape)
-                                        .background(parsed)
-                                        .border(
-                                            width = if (active) 2.5.dp else 1.2.dp,
-                                            color = when {
-                                                active -> AnoteColors.AmberDark
-                                                isLightSwatch -> AnoteColors.Divider
-                                                else -> Color.White
-                                            },
-                                            shape = CircleShape
-                                        )
-                                        .clickable { onPickPage(c.hex) }
-                                        .semantics { contentDescription = "Cor ${c.name}" },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (active) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Check,
-                                            contentDescription = null,
-                                            tint = if (isLightSwatch) Color.Black else Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                PAGE_COLOR_OPTIONS.forEachIndexed { idx, c ->
+                                    val parsed = RichTextSpans.parseHexColor(c.hex) ?: Color.Yellow
+                                    val active = pageColor.equals(c.hex, ignoreCase = true)
+                                    val isLightSwatch = parsed.luminance() > 0.72f
+                                    Box(
+                                        modifier = Modifier
+                                            .testTag("page_color_option_$idx")
+                                            .size(40.dp)
+                                            .shadow(if (active) 3.dp else 1.5.dp, CircleShape)
+                                            .clip(CircleShape)
+                                            .background(parsed)
+                                            .border(
+                                                width = if (active) 2.5.dp else 1.2.dp,
+                                                color = when {
+                                                    active -> AnoteColors.AmberDark
+                                                    isLightSwatch -> AnoteColors.Divider
+                                                    else -> Color.White
+                                                },
+                                                shape = CircleShape
+                                            )
+                                            .clickable { onPickPage(c.hex) }
+                                            .semantics { contentDescription = "Cor ${c.name}" },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (active) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Check,
+                                                contentDescription = null,
+                                                tint = if (isLightSwatch) Color.Black else Color.White,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -252,9 +260,11 @@ fun TextColorSheet(
 
                 // Illustrated / textured / gradient wallpaper sections in 3-column preview cards
                 wallpaperSections.forEach { (category, items) ->
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item(key = "section_header_${category.name}", span = { GridItemSpan(maxLineSpan) }) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -270,30 +280,22 @@ fun TextColorSheet(
                                 color = AnoteColors.TextTertiary
                             )
                         }
+                    }
 
-                        items.chunked(3).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowItems.forEach { wallpaper ->
-                                    val active = pageColor == wallpaper.key
-                                    WallpaperPreviewCard(
-                                        wallpaper = wallpaper,
-                                        active = active,
-                                        onClick = { onPickPage(wallpaper.key) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(3 - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
+                    items(items, key = { it.key }) { wallpaper ->
+                        val active = pageColor == wallpaper.key
+                        WallpaperPreviewCard(
+                            wallpaper = wallpaper,
+                            active = active,
+                            onClick = { onPickPage(wallpaper.key) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                item(key = "bottom_spacer", span = { GridItemSpan(maxLineSpan) }) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
             }
         }
     }
@@ -306,6 +308,14 @@ private fun WallpaperPreviewCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val imageModel = remember(wallpaper.drawableRes) {
+        ImageRequest.Builder(context)
+            .data(wallpaper.drawableRes)
+            .size(300, 400)
+            .crossfade(false)
+            .build()
+    }
     Box(
         modifier = modifier
             .testTag("page_wallpaper_option_${wallpaper.key}")
@@ -320,8 +330,8 @@ private fun WallpaperPreviewCard(
             .clickable(onClick = onClick)
             .semantics { contentDescription = "Papel ${wallpaper.name}" }
     ) {
-        Image(
-            painter = painterResource(id = wallpaper.drawableRes),
+        AsyncImage(
+            model = imageModel,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()

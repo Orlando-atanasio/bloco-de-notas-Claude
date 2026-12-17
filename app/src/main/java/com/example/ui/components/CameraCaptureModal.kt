@@ -98,8 +98,19 @@ fun CameraCaptureModal(
         }
     }
 
+    fun dismissWithCleanup() {
+        val unaccepted = capturedPath
+        capturedPath = null
+        if (!unaccepted.isNullOrBlank()) {
+            scope.launch(Dispatchers.IO) {
+                ImageUtils.deleteInternalMediaFile(context, unaccepted)
+            }
+        }
+        onDismiss()
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismissWithCleanup,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Column(
@@ -119,7 +130,7 @@ fun CameraCaptureModal(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 TextButton(
-                    onClick = onDismiss,
+                    onClick = ::dismissWithCleanup,
                     modifier = Modifier.testTag("camera_cancel_button")
                 ) {
                     Text("Cancelar", color = AnoteColors.Amber, fontSize = 17.sp)
@@ -222,7 +233,7 @@ fun CameraCaptureModal(
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
-                                TextButton(onClick = onDismiss) {
+                                TextButton(onClick = ::dismissWithCleanup) {
                                     Text("Fechar", color = AnoteColors.AmberDark, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                                 }
                             }
@@ -244,8 +255,15 @@ fun CameraCaptureModal(
                 if (capturedPath != null) {
                     TextButton(
                         onClick = {
+                            val discarded = capturedPath
                             capturedPath = null
                             isCameraReady = false
+                            cameraError = ""
+                            if (!discarded.isNullOrBlank()) {
+                                scope.launch(Dispatchers.IO) {
+                                    ImageUtils.deleteInternalMediaFile(context, discarded)
+                                }
+                            }
                         },
                         modifier = Modifier.align(Alignment.CenterStart)
                     ) {

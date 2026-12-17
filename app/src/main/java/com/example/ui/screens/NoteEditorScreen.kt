@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +34,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +76,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -126,6 +130,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.BodySpan
 import com.example.data.model.ChecklistItem
@@ -242,7 +248,8 @@ fun NoteEditorScreen(
     onUpdateBodyWithTables: ((String, List<BodySpan>?, String, Int?, List<TableData>?) -> Unit)? = null,
     onUpdateTables: ((List<TableData>, String) -> Unit)? = null,
     onVerifyAndRemoveLockWithOutcome: (suspend (String) -> NoteLockRemovalOutcome)? = null,
-    onChangeProtectedNotePassword: (suspend (currentPassword: String, newPassword: String) -> ProtectedNotePasswordChangeOutcome)? = null
+    onChangeProtectedNotePassword: (suspend (currentPassword: String, newPassword: String) -> ProtectedNotePasswordChangeOutcome)? = null,
+    onUpdateChecklistTyping: ((List<ChecklistItem>?, Int?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -297,8 +304,8 @@ fun NoteEditorScreen(
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var searchIndex by remember { mutableIntStateOf(0) }
-    val searchMatches = remember(searchText, note.body) {
-        if (searchText.isEmpty()) emptyList()
+    val searchMatches = remember(isSearchOpen, searchText, note.body) {
+        if (!isSearchOpen || searchText.isEmpty()) emptyList()
         else {
             val q = searchText.lowercase()
             val bodyLower = note.body.lowercase()
@@ -312,6 +319,11 @@ fun NoteEditorScreen(
         }
     }
 
+    // Editor scroll & slot focus/position tracking (also used by in-note search jump)
+    val editorScrollState = rememberScrollState()
+    val slotFocusRequesters = remember(note.id) { mutableStateMapOf<String, FocusRequester>() }
+    val slotTopYPx = remember(note.id) { mutableStateMapOf<String, Int>() }
+
     // Checklist focus & item-advance state
     val checklistFocusRequesters = remember(note.id) { mutableMapOf<String, FocusRequester>() }
     var pendingFocusChecklistItemId by remember(note.id) { mutableStateOf<String?>(null) }
@@ -321,34 +333,39 @@ fun NoteEditorScreen(
     var lastActiveSlotKey by remember(note.id) { mutableStateOf("before") }
 
     val hasChecklist = !note.checklist.isNullOrEmpty()
-    val resolvedTables = note.resolvedTables()
+    val resolvedTables = remember(note.table, note.tables) { note.resolvedTables() }
     val hasTable = resolvedTables.isNotEmpty()
-    val checklistSplitPos = if (hasChecklist) {
-        (note.format?.checklistPosition ?: note.body.length).coerceIn(0, note.body.length)
-    } else {
-        note.body.length
+    val checklistSplitPos = remember(hasChecklist, note.format?.checklistPosition, note.body.length) {
+        if (hasChecklist) {
+            (note.format?.checklistPosition ?: note.body.length).coerceIn(0, note.body.length)
+        } else {
+            note.body.length
+        }
     }
 
-    val blocks: List<EditorBlock> = buildList {
-        if (hasChecklist) {
-            add(EditorBlock.ChecklistBlock(sortPos = checklistSplitPos))
-        }
-        resolvedTables.forEachIndexed { idx, tbl ->
-            val pos = (tbl.position ?: if (note.body.isBlank()) 0 else note.body.length)
-                .coerceIn(0, note.body.length)
-            val beforeChk = hasChecklist && (tbl.beforeChecklist == true)
-            add(
-                EditorBlock.TableBlock(
-                    table = tbl,
-                    tableIndex = idx,
-                    sortPos = pos,
-                    beforeChecklist = beforeChk
+    val blocks: List<EditorBlock> = remember(hasChecklist, checklistSplitPos, resolvedTables, note.body.length) {
+        buildList {
+            if (hasChecklist) {
+                add(EditorBlock.ChecklistBlock(sortPos = checklistSplitPos))
+            }
+            resolvedTables.forEachIndexed { idx, tbl ->
+                val pos = (tbl.position ?: if (note.body.isBlank()) 0 else note.body.length)
+                    .coerceIn(0, note.body.length)
+                val beforeChk = hasChecklist && (tbl.beforeChecklist == true)
+                add(
+                    EditorBlock.TableBlock(
+                        table = tbl,
+                        tableIndex = idx,
+                        sortPos = pos,
+                        beforeChecklist = beforeChk
+                    )
                 )
-            )
-        }
-    }.sortedWith(compareBy<EditorBlock>({ it.sortPos }, { it.groupRank }, { it.orderKey }))
+            }
+        }.sortedWith(compareBy<EditorBlock>({ it.sortPos }, { it.groupRank }, { it.orderKey }))
+    }
 
-    val slotDescriptors: List<BodySlotDescriptor> = buildList {
+    val slotDescriptors: List<BodySlotDescriptor> = remember(blocks, hasChecklist, note.body.length) {
+        buildList {
         if (blocks.isEmpty()) {
             add(
                 BodySlotDescriptor(
@@ -424,6 +441,7 @@ fun NoteEditorScreen(
             }
         }
     }
+    }
 
     // Camera permission launcher
     val cameraPermLauncher = rememberLauncherForActivityResult(
@@ -494,7 +512,14 @@ fun NoteEditorScreen(
                 )
             }
             if (current == null || current.text != localText || current.annotatedString != nextAnnotated) {
-                slotFieldValues[desc.key] = TextFieldValue(annotatedString = nextAnnotated, selection = safeSel)
+                val preservedComp = current?.takeIf { it.text == localText }?.composition?.let { comp ->
+                    TextRange(comp.start.coerceIn(0, localText.length), comp.end.coerceIn(0, localText.length))
+                }
+                slotFieldValues[desc.key] = TextFieldValue(
+                    annotatedString = nextAnnotated,
+                    selection = safeSel,
+                    composition = preservedComp
+                )
             }
         }
 
@@ -766,7 +791,8 @@ fun NoteEditorScreen(
         desc: BodySlotDescriptor,
         newLocalText: String,
         newSelection: TextRange,
-        historyKind: String
+        historyKind: String,
+        composition: TextRange? = null
     ) {
         val oldFull = note.body
         val safeStart = desc.globalStart.coerceIn(0, oldFull.length)
@@ -817,7 +843,8 @@ fun NoteEditorScreen(
                 spans = nextLocalSpans,
                 defaultTextColor = defaultTextColor
             ),
-            selection = newSelection
+            selection = newSelection,
+            composition = composition
         )
 
         if (onUpdateBodyWithTables != null) {
@@ -873,8 +900,11 @@ fun NoteEditorScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (activeWallpaper != null) {
-            Image(
-                painter = painterResource(id = activeWallpaper.drawableRes),
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(activeWallpaper.drawableRes)
+                    .crossfade(false)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -974,7 +1004,11 @@ fun NoteEditorScreen(
                                         putExtra(Intent.EXTRA_SUBJECT, note.title)
                                         putExtra(Intent.EXTRA_TEXT, text)
                                     }
-                                    context.startActivity(Intent.createChooser(send, "Compartilhar Nota"))
+                                    try {
+                                        context.startActivity(Intent.createChooser(send, "Compartilhar Nota"))
+                                    } catch (_: ActivityNotFoundException) {
+                                        onShowToast("Nenhum aplicativo disponível para compartilhar.")
+                                    }
                                 }
                             },
                             modifier = Modifier.size(38.dp).testTag("editor_share_button")
@@ -1206,11 +1240,23 @@ fun NoteEditorScreen(
                                         slotFieldValues[targetDesc.key]?.let { fv ->
                                             slotFieldValues[targetDesc.key] = fv.copy(selection = TextRange(localStart, localEnd))
                                         }
+                                        val slotTop = slotTopYPx[targetDesc.key] ?: 0
+                                        val lineOffset = slotTextLayouts[targetDesc.key]?.let { layout ->
+                                            val safeOffset = localStart.coerceIn(0, layout.layoutInput.text.length)
+                                            layout.getBoundingBox(safeOffset).top.toInt()
+                                        } ?: 0
+                                        scope.launch {
+                                            runCatching { slotFocusRequesters[targetDesc.key]?.requestFocus() }
+                                            editorScrollState.animateScrollTo((slotTop + lineOffset - 80).coerceAtLeast(0))
+                                        }
                                     }
                                 )
                             }
                         }
-                        IconButton(onClick = { isSearchOpen = false }, modifier = Modifier.size(28.dp)) {
+                        IconButton(
+                            onClick = { isSearchOpen = false },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
                             Icon(Icons.Filled.Close, contentDescription = "Fechar busca", tint = AnoteColors.TextSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -1859,7 +1905,7 @@ fun NoteEditorScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(editorScrollState)
                     .padding(
                         start = 20.dp,
                         end = 20.dp,
@@ -1868,8 +1914,19 @@ fun NoteEditorScreen(
                     )
             ) {
             // Note Title (never altered by B/I/U/S body formatting buttons)
+            var titleFieldValue by remember(note.id, editorRevision) {
+                mutableStateOf(TextFieldValue(note.title, TextRange(note.title.length)))
+            }
+            LaunchedEffect(note.title) {
+                if (titleFieldValue.text != note.title) {
+                    titleFieldValue = TextFieldValue(
+                        text = note.title,
+                        selection = TextRange(note.title.length)
+                    )
+                }
+            }
             Box(modifier = Modifier.fillMaxWidth()) {
-                if (note.title.isEmpty()) {
+                if (titleFieldValue.text.isEmpty()) {
                     Text(
                         text = "Título",
                         fontSize = 28.sp,
@@ -1878,10 +1935,14 @@ fun NoteEditorScreen(
                     )
                 }
                 BasicTextField(
-                    value = note.title,
+                    value = titleFieldValue,
                     onValueChange = { incoming ->
                         if (!isV1ReadOnly) {
-                            onUpdateTitle(incoming)
+                            val textChanged = incoming.text != titleFieldValue.text
+                            titleFieldValue = incoming
+                            if (textChanged) {
+                                onUpdateTitle(incoming.text)
+                            }
                         }
                     },
                     readOnly = isV1ReadOnly,
@@ -1944,19 +2005,22 @@ fun NoteEditorScreen(
                     desc.minHeight
                 }
 
+                val slotFocusRequester = remember(desc.key) {
+                    slotFocusRequesters.getOrPut(desc.key) { FocusRequester() }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            if (isLastBodySlot) {
-                                Modifier.onGloballyPositioned { coords ->
-                                    val yPx = coords.positionInParent().y.toInt().coerceAtLeast(0)
-                                    if (yPx != lastSlotTopPx) {
-                                        lastSlotTopPx = yPx
-                                    }
-                                }
-                            } else Modifier
-                        )
+                        .onGloballyPositioned { coords ->
+                            val yPx = coords.positionInParent().y.toInt().coerceAtLeast(0)
+                            if (slotTopYPx[desc.key] != yPx) {
+                                slotTopYPx[desc.key] = yPx
+                            }
+                            if (isLastBodySlot && yPx != lastSlotTopPx) {
+                                lastSlotTopPx = yPx
+                            }
+                        }
                         .heightIn(min = effectiveMinHeight)
                         .then(
                             if (showLines) {
@@ -2018,7 +2082,7 @@ fun NoteEditorScreen(
                                 val (finalText, finalCursor) = listResult
                                 commitSlotEdit(desc, finalText, TextRange(finalCursor), "discrete")
                             } else {
-                                commitSlotEdit(desc, newText, incoming.selection, "typing")
+                                commitSlotEdit(desc, newText, incoming.selection, "typing", incoming.composition)
                             }
                         },
                         readOnly = isV1ReadOnly,
@@ -2035,6 +2099,7 @@ fun NoteEditorScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = effectiveMinHeight)
+                            .focusRequester(slotFocusRequester)
                             .onFocusChanged { state ->
                                 if (state.isFocused) {
                                     focusedSlotKey = desc.key
@@ -2110,6 +2175,14 @@ fun NoteEditorScreen(
                         val itemFocus = remember(item.id) {
                             checklistFocusRequesters.getOrPut(item.id) { FocusRequester() }
                         }
+                        var itemTfv by remember(item.id) {
+                            mutableStateOf(TextFieldValue(item.text, TextRange(item.text.length)))
+                        }
+                        LaunchedEffect(item.text) {
+                            if (itemTfv.text != item.text) {
+                                itemTfv = TextFieldValue(item.text, TextRange(item.text.length))
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2117,6 +2190,7 @@ fun NoteEditorScreen(
                         ) {
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .size(22.dp)
                                     .clip(RoundedCornerShape(5.dp))
                                     .background(if (item.checked) AnoteColors.Amber else AnoteColors.BgCard)
@@ -2147,20 +2221,25 @@ fun NoteEditorScreen(
                             }
 
                             Box(modifier = Modifier.weight(1f)) {
-                                if (item.text.isEmpty()) {
+                                if (itemTfv.text.isEmpty()) {
                                     Text("Item", fontSize = 17.sp, color = AnoteColors.TextTertiary)
                                 }
                                 BasicTextField(
-                                    value = item.text,
+                                    value = itemTfv,
                                     onValueChange = { next ->
                                         if (isV1ReadOnly) return@BasicTextField
-                                        val hadNewline = next.contains('\n')
-                                        val clean = next.replace("\n", "")
+                                        val hadNewline = next.text.contains('\n')
+                                        val clean = next.text.replace("\n", "")
+                                        itemTfv = if (hadNewline) {
+                                            TextFieldValue(clean, TextRange(clean.length))
+                                        } else {
+                                            next
+                                        }
                                         if (clean != item.text) {
                                             val updated = checklist.map {
                                                 if (it.id == item.id) it.copy(text = clean) else it
                                             }
-                                            onUpdateChecklist(updated, checklistSplitPos)
+                                            (onUpdateChecklistTyping ?: onUpdateChecklist)(updated, checklistSplitPos)
                                         }
                                         if (hadNewline && clean.isNotBlank()) {
                                             advanceOrAppendChecklistItem(index, clean)
@@ -2170,8 +2249,8 @@ fun NoteEditorScreen(
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                     keyboardActions = KeyboardActions(onNext = {
-                                        if (!isV1ReadOnly && item.text.isNotBlank()) {
-                                            advanceOrAppendChecklistItem(index, item.text)
+                                        if (!isV1ReadOnly && itemTfv.text.isNotBlank()) {
+                                            advanceOrAppendChecklistItem(index, itemTfv.text)
                                         }
                                     }),
                                     textStyle = TextStyle(
@@ -2188,17 +2267,22 @@ fun NoteEditorScreen(
                             }
 
                             if (!isV1ReadOnly) {
-                                Text(
-                                    text = "×",
-                                    fontSize = 20.sp,
-                                    color = AnoteColors.TextTertiary,
+                                Box(
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .clickable {
                                             val remaining = checklist.filter { it.id != item.id }
                                             onUpdateChecklist(remaining.takeIf { it.isNotEmpty() }, null)
                                         }
-                                        .padding(horizontal = 6.dp)
-                                )
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "×",
+                                        fontSize = 20.sp,
+                                        color = AnoteColors.TextTertiary
+                                    )
+                                }
                             }
                         }
                     }
@@ -2316,6 +2400,7 @@ fun NoteEditorScreen(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(8.dp)
+                                .minimumInteractiveComponentSize()
                                 .size(24.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.55f))
@@ -2511,20 +2596,26 @@ fun NoteEditorScreen(
                         modifier = Modifier.fillMaxWidth().padding(16.dp)
                     )
                     HorizontalDivider(color = AnoteColors.Divider)
-                    movableFolders.forEach { f ->
-                        Text(
-                            text = f.name,
-                            fontSize = 16.sp,
-                            color = AnoteColors.TextPrimary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showMoveModal = false
-                                    onMoveNote(f.id)
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                        )
-                        HorizontalDivider(color = AnoteColors.Divider)
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                    ) {
+                        items(movableFolders, key = { it.id }) { f ->
+                            Text(
+                                text = f.name,
+                                fontSize = 16.sp,
+                                color = AnoteColors.TextPrimary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showMoveModal = false
+                                        onMoveNote(f.id)
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            )
+                            HorizontalDivider(color = AnoteColors.Divider)
+                        }
                     }
                     Box(
                         modifier = Modifier
