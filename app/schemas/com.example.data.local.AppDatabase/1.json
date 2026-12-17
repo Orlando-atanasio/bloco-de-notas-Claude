@@ -1,0 +1,197 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "aeefbe2f812073dd3d106f158ae1c984",
+    "entities": [
+      {
+        "tableName": "folders",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `icon` TEXT, `isSmart` INTEGER NOT NULL, `isSystemRoot` INTEGER NOT NULL, `sortOrder` INTEGER NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "icon",
+            "columnName": "icon",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isSmart",
+            "columnName": "isSmart",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isSystemRoot",
+            "columnName": "isSystemRoot",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sortOrder",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "notes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `folderId` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT NOT NULL, `updatedAt` TEXT NOT NULL, `timeFormatted` TEXT NOT NULL, `dateCategory` TEXT NOT NULL, `isPinned` INTEGER NOT NULL, `isLocked` INTEGER NOT NULL, `lockSalt` TEXT, `lockHash` TEXT, `passwordHint` TEXT, `checklistJson` TEXT, `tableJson` TEXT, `subtitle` TEXT, `hasScan` INTEGER NOT NULL, `scanDataUrl` TEXT, `drawingDataUrl` TEXT, `deletedAt` TEXT, `formatJson` TEXT, `bodySpansJson` TEXT, `pageBackground` TEXT, `pageColor` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "folderId",
+            "columnName": "folderId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "body",
+            "columnName": "body",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updatedAt",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timeFormatted",
+            "columnName": "timeFormatted",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dateCategory",
+            "columnName": "dateCategory",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isPinned",
+            "columnName": "isPinned",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isLocked",
+            "columnName": "isLocked",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lockSalt",
+            "columnName": "lockSalt",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lockHash",
+            "columnName": "lockHash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "passwordHint",
+            "columnName": "passwordHint",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "checklistJson",
+            "columnName": "checklistJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tableJson",
+            "columnName": "tableJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "subtitle",
+            "columnName": "subtitle",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "hasScan",
+            "columnName": "hasScan",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scanDataUrl",
+            "columnName": "scanDataUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "drawingDataUrl",
+            "columnName": "drawingDataUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "deletedAt",
+            "columnName": "deletedAt",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "formatJson",
+            "columnName": "formatJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "bodySpansJson",
+            "columnName": "bodySpansJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pageBackground",
+            "columnName": "pageBackground",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "pageColor",
+            "columnName": "pageColor",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'aeefbe2f812073dd3d106f158ae1c984')"
+    ]
+  }
+}

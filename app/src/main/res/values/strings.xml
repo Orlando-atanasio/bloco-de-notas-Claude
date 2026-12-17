@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AnoteVocê</string>
+    <string name="tagline">SUAS NOTAS</string>
+    <string name="folders_title">Pastas</string>
+    <string name="on_this_phone">Neste Phone</string>
+    <string name="edit">Editar</string>
+    <string name="done">OK</string>
+    <string name="cancel">Cancelar</string>
+    <string name="trash_title">Apagadas</string>
+    <string name="new_folder">Nova Pasta</string>
+    <string name="new_note">Nova Nota</string>
+    <string name="search_placeholder">Buscar</string>
+    <string name="search_in_note_placeholder">Buscar nesta nota</string>
+    <string name="lock_now">Bloquear Agora</string>
+    <string name="empty_trash">Esvaziar Apagadas</string>
+    <string name="untitled">Sem título</string>
+    <string name="note_locked_subtitle">Nota Bloqueada</string>
+    <string name="no_additional_text">Nenhum texto adicional</string>
+    <string name="share_note_title">Compartilhar Nota</string>
+    <string name="header_brand_title_prefix">Anote </string>
+    <string name="header_brand_title_accent">Você</string>
+    <string name="header_brand_subtitle">Seu espaço, do seu jeito.</string>
+    <string name="app_logo_desc">Logo oficial AnoteVocê</string>
+    <string name="open_search">Buscar notas</string>
+    <string name="open_settings">Configurações</string>
+    <string name="open_trash">Abrir lixeira</string>
+    <string name="settings_title">Configurações</string>
+    <string name="search_all_notes_placeholder">Buscar em todas as notas</string>
+    <string name="done_editing_folders">Concluir</string>
+    <string name="open_sidebar">Abrir pastas</string>
+    <string name="change_password_title">Alterar senha</string>
+    <string name="change_password_current_label">Senha atual</string>
+    <string name="change_password_new_label">Nova senha</string>
+    <string name="change_password_confirm_label">Confirmar nova senha</string>
+    <string name="change_password_submit">Alterar</string>
+    <string name="change_password_success">Senha alterada com sucesso.</string>
+</resources>

@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Highlighter end cap -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M15.8,2.2C16.5,1.5 17.7,1.5 18.4,2.2L21.3,5.1C22.0,5.8 22.0,7.0 21.3,7.7L19.8,9.2L14.3,3.7Z" />
+    <!-- Thick chunky barrel -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M13.5,4.5L19.0,10.0L14.7,14.3L9.2,8.8Z" />
+    <!-- Stepped collar -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M8.9,9.9L13.6,14.6L12.1,16.1L7.4,11.4Z" />
+    <!-- Broad chisel tip -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M7.2,12.4L4.2,15.4L4.2,17.7L7.5,17.7L10.9,16.1Z" />
+    <!-- Thick highlight stroke -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M3.6,19.3L21.4,19.3L20.1,22.1L2.3,22.1Z" />
+</vector>
