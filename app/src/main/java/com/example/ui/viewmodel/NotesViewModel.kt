@@ -690,7 +690,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                     item.afterSuccessCallbacks.forEach { it.invoke() }
                 }
                 is ProtectedNoteSaveOutcome.Failure -> {
-                    handleProtectedSaveFailure(noteId, item.mutationSeq, expectedGen, outcome.error)
+                    if (expectedGen != null && activeV1SessionGenerations[noteId] == expectedGen) {
+                        handleProtectedSaveFailure(noteId, item.mutationSeq, expectedGen, outcome.error)
+                    }
                 }
             }
         } else {
@@ -1084,6 +1086,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         registerUserActivity()
         findActiveNote(noteId)?.let { updateFallbackIfMatching(it.copy(isPinned = !it.isPinned)) }
         viewModelScope.launch {
+            flushPendingNoteSave(noteId)
             repository.togglePin(noteId)
         }
     }
