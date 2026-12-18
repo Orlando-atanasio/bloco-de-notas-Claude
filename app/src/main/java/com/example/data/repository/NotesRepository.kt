@@ -27,6 +27,7 @@ import com.example.utils.NoteUnlockOutcome
 import com.example.utils.ProtectedNotePasswordChangeOutcome
 import com.example.utils.ProtectedNotePayloadV1
 import com.example.utils.ProtectedNoteSaveOutcome
+import com.example.utils.ProtectedScanStorage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -83,6 +84,7 @@ class NotesRepository @VisibleForTesting internal constructor(
     private val noteSessionGenerations = ConcurrentHashMap<String, Long>()
     private val noteSessionEnvelopeFingerprints = ConcurrentHashMap<String, String>()
     private val inFlightCommittedFingerprints = ConcurrentHashMap<String, InFlightCommittedState>()
+    private val decryptedScanDataUrlCache = ConcurrentHashMap<String, Pair<String, String>>()
     private val noteOperationMutexes = ConcurrentHashMap<String, Mutex>()
 
     @Volatile
@@ -171,7 +173,7 @@ class NotesRepository @VisibleForTesting internal constructor(
                         ) {
                             cached.domainNote
                         } else {
-                            NoteProtectionCoordinator.toDomainNote(
+                            mapV1DomainNote(
                                 entity = freshEntity,
                                 isUnlockedTemp = isUnlockedTemp,
                                 decryptedPayload = resolved.payload
@@ -509,8 +511,28 @@ class NotesRepository @VisibleForTesting internal constructor(
         }
 
         return try {
-            // 3. Persistir atomicamente em transação Room: gravar envelope V1 + limpar campos sensíveis.
-            val committedEntity: NoteEntity = try {
+            // 3. Se houver scanner legado em texto claro, cifrá-lo em repouso antes do commit V1.
+            val legacyPlainScanPath = entity.scanDataUrl?.takeIf {
+                it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) &&
+                    !ProtectedScanStorage.isEncryptedScanFile(context, it)
+            }
+            val encryptedScanFile = if (legacyPlainScanPath != null ||
+                entity.scanDataUrl?.startsWith("data:image/", ignoreCase = true) == true
+            ) {
+                withContext(Dispatchers.IO) {
+                    val plainBytes = ProtectedScanStorage.readPlainImageBytesFromSource(context, entity.scanDataUrl)
+                    if (plainBytes != null) {
+                        try {
+                            ProtectedScanStorage.encryptAndWriteScanFile(context, noteId, prepared.dek, plainBytes)
+                        } finally {
+                            CryptoManager.wipe(plainBytes)
+                        }
+                    } else null
+                }
+            } else null
+
+            // 4. Persistir atomicamente em transação Room: gravar envelope V1 + limpar campos sensíveis.
+            val (committedEntity, canDeleteLegacyPlainScan) = try {
                 withContext(Dispatchers.IO) {
                     db.withTransaction {
                         val fresh = noteDao.getById(noteId)
@@ -523,24 +545,46 @@ class NotesRepository @VisibleForTesting internal constructor(
                             throw NoteProtectionFailureException(NoteProtectionError.MigrationFailed)
                         }
                         onInsideMigrationTransactionBeforeWriteForTest?.invoke(noteId)
-                        val migrated = NoteProtectionCoordinator.buildMigratedEntity(
+                        val baseMigrated = NoteProtectionCoordinator.buildMigratedEntity(
                             fresh = fresh,
                             envelopeJson = prepared.envelopeJson
                         )
+                        val migrated = if (encryptedScanFile != null) {
+                            baseMigrated.copy(
+                                encryptedScanPath = encryptedScanFile.absolutePath,
+                                hasScan = true
+                            )
+                        } else {
+                            baseMigrated
+                        }
                         noteDao.upsert(migrated)
-                        migrated
+                        val stillReferenced = if (encryptedScanFile != null && legacyPlainScanPath != null) {
+                            noteDao.getAllOnce().any {
+                                it.scanDataUrl == legacyPlainScanPath || it.encryptedScanPath == legacyPlainScanPath
+                            }
+                        } else true
+                        migrated to (!stillReferenced)
                     }
                 }
             } catch (ex: CancellationException) {
+                encryptedScanFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                 currentCoroutineContext().ensureActive()
                 return NoteUnlockOutcome.Failure(NoteProtectionError.PersistenceFailed)
             } catch (ex: NoteProtectionFailureException) {
+                encryptedScanFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                 return NoteUnlockOutcome.Failure(ex.error)
             } catch (_: Throwable) {
+                encryptedScanFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                 return NoteUnlockOutcome.Failure(NoteProtectionError.PersistenceFailed)
             }
 
-            // 4. Pós-commit: caso ocorra falha em registerSession, o envelope V1 válido já está salvo.
+            if (canDeleteLegacyPlainScan && legacyPlainScanPath != null) {
+                withContext(Dispatchers.IO) {
+                    ImageUtils.deleteInternalScanFile(context, legacyPlainScanPath)
+                }
+            }
+
+            // 5. Pós-commit: caso ocorra falha em registerSession, o envelope V1 válido já está salvo.
             try {
                 onAfterMigrationCommitBeforeSessionRegisterForTest?.invoke(noteId)
             } catch (ex: CancellationException) {
@@ -655,7 +699,7 @@ class NotesRepository @VisibleForTesting internal constructor(
             unlockedLegacyIds.value = unlockedLegacyIds.value - noteId
         }
 
-        val domainNote = NoteProtectionCoordinator.toDomainNote(
+        val domainNote = mapV1DomainNote(
             entity = committedEntity,
             isUnlockedTemp = true,
             decryptedPayload = payload
@@ -761,9 +805,9 @@ class NotesRepository @VisibleForTesting internal constructor(
                         )
                     }
                     CryptoConfig.CRYPTO_VERSION_V1 -> {
-                        val payload = try {
+                        val decrypted = try {
                             withContext(Dispatchers.Default) {
-                                NoteProtectionCoordinator.verifyPasswordAndDecryptPayload(entity, passwordChars)
+                                NoteProtectionCoordinator.decryptMigratedEntity(entity, passwordChars)
                             }
                         } catch (ex: CancellationException) {
                             throw ex
@@ -772,7 +816,25 @@ class NotesRepository @VisibleForTesting internal constructor(
                         } catch (_: Throwable) {
                             return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.InvalidEnvelope)
                         }
-                        val committedEntity = try {
+                        val payload = decrypted.payload
+                        val oldEncryptedScanPath = entity.encryptedScanPath?.takeIf {
+                            ProtectedScanStorage.isEncryptedScanFile(context, it)
+                        }
+                        val materializedPlainFile: java.io.File? = try {
+                            if (oldEncryptedScanPath != null) {
+                                withContext(Dispatchers.IO) {
+                                    ProtectedScanStorage.materializePlainScanFile(
+                                        context = context,
+                                        noteId = noteId,
+                                        dek = decrypted.dek,
+                                        encryptedPath = oldEncryptedScanPath
+                                    )
+                                }
+                            } else null
+                        } finally {
+                            CryptoManager.wipe(decrypted.dek)
+                        }
+                        val (committedEntity, canDeleteOldEnc) = try {
                             withContext(Dispatchers.IO) {
                                 db.withTransaction {
                                     onInsideVerifyAndRemoveBeforeWriteForTest?.invoke(noteId)
@@ -785,18 +847,40 @@ class NotesRepository @VisibleForTesting internal constructor(
                                         throw NoteProtectionFailureException(NoteProtectionError.ConcurrentModification)
                                     }
                                     val effectiveFresh = sanitizeV1ScanEntityForRead(fresh)
-                                    val unlocked = NoteProtectionCoordinator.restoreUnlockedEntityFromPayload(effectiveFresh, payload)
+                                    val baseUnlocked = NoteProtectionCoordinator.restoreUnlockedEntityFromPayload(effectiveFresh, payload)
+                                    val unlocked = if (materializedPlainFile != null) {
+                                        baseUnlocked.copy(
+                                            scanDataUrl = materializedPlainFile.absolutePath,
+                                            encryptedScanPath = null,
+                                            hasScan = true
+                                        )
+                                    } else {
+                                        baseUnlocked
+                                    }
                                     noteDao.upsert(unlocked)
-                                    unlocked
+                                    val encStillUsed = if (materializedPlainFile != null && oldEncryptedScanPath != null) {
+                                        noteDao.getAllOnce().any {
+                                            it.scanDataUrl == oldEncryptedScanPath || it.encryptedScanPath == oldEncryptedScanPath
+                                        }
+                                    } else true
+                                    unlocked to (!encStillUsed)
                                 }
                             }
                         } catch (ex: NoteProtectionFailureException) {
+                            materializedPlainFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                             return@withLock NoteLockRemovalOutcome.Failure(ex.error)
                         } catch (ex: CancellationException) {
+                            materializedPlainFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                             currentCoroutineContext().ensureActive()
                             return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.PersistenceFailed)
                         } catch (_: Throwable) {
+                            materializedPlainFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                             return@withLock NoteLockRemovalOutcome.Failure(NoteProtectionError.PersistenceFailed)
+                        }
+                        if (canDeleteOldEnc && oldEncryptedScanPath != null) {
+                            withContext(Dispatchers.IO) {
+                                ImageUtils.deleteInternalScanFile(context, oldEncryptedScanPath)
+                            }
                         }
                         invalidateSessionLocked(noteId)
                         NoteLockRemovalOutcome.Success(
@@ -820,7 +904,7 @@ class NotesRepository @VisibleForTesting internal constructor(
         return if (entity.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1 && entity.isLocked) {
             val resolved = resolveVerifiedV1ReadSession(entity)
             val freshEntity = resolved.entity ?: return null
-            NoteProtectionCoordinator.toDomainNote(
+            mapV1DomainNote(
                 entity = freshEntity,
                 isUnlockedTemp = resolved.payload != null,
                 decryptedPayload = resolved.payload
@@ -1083,12 +1167,61 @@ class NotesRepository @VisibleForTesting internal constructor(
         } else {
             Triple(initialEntity.updatedAt, initialEntity.timeFormatted, initialEntity.dateCategory)
         }
-        val resolvedHasScan = candidateRaw.hasScan || !candidateRaw.scanDataUrl.isNullOrBlank()
-        val resolvedScanPath = candidateRaw.scanDataUrl?.takeIf {
-            it.isNotBlank() && !it.startsWith("data:", ignoreCase = true)
+        val oldEncPath = initialEntity.encryptedScanPath?.takeIf { it.isNotBlank() }
+        val cachedDecryptedPair = decryptedScanDataUrlCache[noteId]
+        val incomingScan = candidateRaw.scanDataUrl?.takeIf { it.isNotBlank() }
+        var newlyEncryptedScanFile: java.io.File? = null
+        var supersededScanPathToDelete: String? = null
+        val resolvedScanPath: String? = when {
+            !candidateRaw.hasScan && incomingScan == null -> {
+                if (oldEncPath != null) supersededScanPathToDelete = oldEncPath
+                null
+            }
+            incomingScan == null -> null
+            oldEncPath != null && incomingScan == oldEncPath -> oldEncPath
+            oldEncPath != null && cachedDecryptedPair != null &&
+                cachedDecryptedPair.first == oldEncPath && cachedDecryptedPair.second == incomingScan -> oldEncPath
+            ProtectedScanStorage.isEncryptedScanFile(context, incomingScan) -> incomingScan
+            else -> {
+                val createdEnc = withContext(Dispatchers.IO) {
+                    val plainBytes = ProtectedScanStorage.readPlainImageBytesFromSource(context, incomingScan)
+                    if (plainBytes != null) {
+                        try {
+                            sessionVault.withDekIfActive(noteId) { dek ->
+                                ProtectedScanStorage.encryptAndWriteScanFile(context, noteId, dek, plainBytes)
+                            }
+                        } finally {
+                            CryptoManager.wipe(plainBytes)
+                        }
+                    } else null
+                }
+                if (createdEnc != null) {
+                    newlyEncryptedScanFile = createdEnc
+                    if (!incomingScan.startsWith("data:", ignoreCase = true)) {
+                        supersededScanPathToDelete = incomingScan
+                    } else if (oldEncPath != null) {
+                        supersededScanPathToDelete = oldEncPath
+                    }
+                    createdEnc.absolutePath
+                } else {
+                    incomingScan.takeIf { !it.startsWith("data:", ignoreCase = true) }
+                }
+            }
+        }
+        val resolvedHasScan = !resolvedScanPath.isNullOrBlank() ||
+            (incomingScan != null && incomingScan.startsWith("data:image/", ignoreCase = true) && newlyEncryptedScanFile == null)
+        val payloadScanForEnvelope = if (resolvedScanPath != null &&
+            ProtectedScanStorage.isEncryptedScanFile(context, resolvedScanPath)
+        ) {
+            null
+        } else {
+            incomingScan
         }
         val updatedPayload = NoteProtectionCoordinator.payloadFromDomainNote(
-            candidateRaw.copy(hasScan = resolvedHasScan)
+            candidateRaw.copy(
+                hasScan = resolvedHasScan,
+                scanDataUrl = payloadScanForEnvelope
+            )
         )
 
         try {
@@ -1216,15 +1349,33 @@ class NotesRepository @VisibleForTesting internal constructor(
                     }
                 }
             } catch (ex: NoteProtectionFailureException) {
+                newlyEncryptedScanFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                 if (ex.error == NoteProtectionError.ConcurrentModification) {
                     invalidateSessionIfGenerationMatches(noteId, activeGeneration)
                 }
                 return ProtectedNoteSaveOutcome.Failure(ex.error)
             } catch (ex: CancellationException) {
+                newlyEncryptedScanFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                 currentCoroutineContext().ensureActive()
                 return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
             } catch (_: Throwable) {
+                newlyEncryptedScanFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
                 return ProtectedNoteSaveOutcome.Failure(NoteProtectionError.PersistenceFailed)
+            }
+
+            if (supersededScanPathToDelete != null && supersededScanPathToDelete != resolvedScanPath) {
+                val pathToRemove = supersededScanPathToDelete
+                withContext(Dispatchers.IO) {
+                    val stillReferenced = noteDao.getAllOnce().any {
+                        it.scanDataUrl == pathToRemove || it.encryptedScanPath == pathToRemove
+                    }
+                    if (!stillReferenced) {
+                        ImageUtils.deleteInternalScanFile(context, pathToRemove)
+                    }
+                }
+                if (oldEncPath != null && oldEncPath != resolvedScanPath) {
+                    decryptedScanDataUrlCache.remove(noteId)
+                }
             }
 
             try {
@@ -1247,7 +1398,7 @@ class NotesRepository @VisibleForTesting internal constructor(
                 } else {
                     unlockedPayloads.value = unlockedPayloads.value + (noteId to updatedPayload)
                     noteSessionEnvelopeFingerprints[noteId] = newEnvelopeFingerprint
-                    NoteProtectionCoordinator.toDomainNote(
+                    mapV1DomainNote(
                         entity = committedEntity,
                         isUnlockedTemp = true,
                         decryptedPayload = updatedPayload
@@ -1561,11 +1712,11 @@ class NotesRepository @VisibleForTesting internal constructor(
         }
     }
 
-    suspend fun softDeleteNote(id: String) {
-        noteMutex(id).withLock {
+    suspend fun softDeleteNote(id: String): Boolean {
+        return noteMutex(id).withLock {
             withContext(Dispatchers.IO) {
                 db.withTransaction {
-                    noteDao.markSoftDeletedIfActive(id, Instant.now().toString())
+                    noteDao.markSoftDeletedIfActive(id, Instant.now().toString()) > 0
                 }
             }
         }
@@ -1620,47 +1771,89 @@ class NotesRepository @VisibleForTesting internal constructor(
         }
     }
 
-    suspend fun restoreNote(id: String) {
-        noteMutex(id).withLock {
+    suspend fun restoreNote(id: String): Boolean {
+        return noteMutex(id).withLock {
             withContext(Dispatchers.IO) {
                 db.withTransaction {
-                    noteDao.clearDeletedAt(id)
+                    noteDao.clearDeletedAt(id) > 0
                 }
             }
         }
     }
 
-    suspend fun purgeNote(id: String) {
-        noteMutex(id).withLock {
-            withContext(Dispatchers.IO) {
-                db.withTransaction {
-                    noteDao.deleteById(id)
+    suspend fun purgeNote(id: String): Boolean {
+        return noteMutex(id).withLock {
+            val (deleted, orphanScanPaths) = withContext(Dispatchers.IO) {
+                val (wasDeleted, candidatePaths, remainingRefs) = db.withTransaction {
+                    val existing = noteDao.getById(id)
+                    val candidates = listOfNotNull(existing?.scanDataUrl, existing?.encryptedScanPath)
+                        .filter { it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) }
+                        .toSet()
+                    val deletedRows = noteDao.deleteById(id)
+                    val stillReferenced = if (deletedRows > 0 && candidates.isNotEmpty()) {
+                        noteDao.getAllOnce()
+                            .flatMap { listOfNotNull(it.scanDataUrl, it.encryptedScanPath) }
+                            .filter { it.isNotBlank() }
+                            .toSet()
+                    } else {
+                        emptySet()
+                    }
+                    Triple(deletedRows > 0, candidates, stillReferenced)
                 }
+                wasDeleted to if (wasDeleted) candidatePaths - remainingRefs else emptySet()
             }
             invalidateSessionLocked(id)
+            if (orphanScanPaths.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    cleanupIncomingScanFiles(orphanScanPaths)
+                }
+            }
+            deleted
         }
     }
 
-    suspend fun purgeTrash() {
+    suspend fun purgeTrash(): Int {
         val candidateIds = withContext(Dispatchers.IO) {
             noteDao.getTrashedIdsOnce()
                 .distinct()
                 .sorted()
         }
-        if (candidateIds.isEmpty()) return
+        if (candidateIds.isEmpty()) return 0
         onBatchCandidatesCollectedForTest?.invoke("purgeTrash", candidateIds)
-        withSortedNoteMutexes(candidateIds) {
-            val deletedIds = withContext(Dispatchers.IO) {
-                db.withTransaction {
-                    val freshTrashed = noteDao.getTrashedIdsOnce().toSet()
-                    val toDelete = candidateIds.filter { it in freshTrashed }
-                    for (chunk in toDelete.chunked(500)) {
+        return withSortedNoteMutexes(candidateIds) {
+            val (deletedIds, orphanScanPaths) = withContext(Dispatchers.IO) {
+                val (toDelete, candidatePaths, remainingRefs) = db.withTransaction {
+                    val freshTrashed = noteDao.getTrashedOnce()
+                    val freshTrashedIds = freshTrashed.map { it.id }.toSet()
+                    val matching = candidateIds.filter { it in freshTrashedIds }
+                    val matchingSet = matching.toSet()
+                    val candidates = freshTrashed
+                        .filter { it.id in matchingSet }
+                        .flatMap { listOfNotNull(it.scanDataUrl, it.encryptedScanPath) }
+                        .filter { it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) }
+                        .toSet()
+                    for (chunk in matching.chunked(500)) {
                         noteDao.deleteTrashedByIds(chunk)
                     }
-                    toDelete
+                    val stillReferenced = if (matching.isNotEmpty() && candidates.isNotEmpty()) {
+                        noteDao.getAllOnce()
+                            .flatMap { listOfNotNull(it.scanDataUrl, it.encryptedScanPath) }
+                            .filter { it.isNotBlank() }
+                            .toSet()
+                    } else {
+                        emptySet()
+                    }
+                    Triple(matching, candidates, stillReferenced)
                 }
+                toDelete to (candidatePaths - remainingRefs)
             }
             deletedIds.forEach { invalidateSessionLocked(it) }
+            if (orphanScanPaths.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    cleanupIncomingScanFiles(orphanScanPaths)
+                }
+            }
+            deletedIds.size
         }
     }
 
@@ -1720,6 +1913,116 @@ class NotesRepository @VisibleForTesting internal constructor(
         }
     }
 
+    /**
+     * Protege e cifra imediatamente uma nota comum (cryptoVersion = 0) para o formato V1 (AES-256-GCM + PBKDF2),
+     * sem persistir texto claro ou hash legado SHA-256 no SQLite.
+     */
+    suspend fun protectNoteWithPasswordV1(
+        id: String,
+        passwordChars: CharArray,
+        hint: String?
+    ): NoteLockUpdateOutcome {
+        if (id.isBlank()) {
+            return NoteLockUpdateOutcome.Failure(NoteProtectionError.NoteNotFound)
+        }
+        if (passwordChars.isEmpty()) {
+            return NoteLockUpdateOutcome.Failure(NoteProtectionError.OperationNotAllowed)
+        }
+        return noteMutex(id).withLock {
+            var preparedDek: ByteArray? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    val snapshot = noteDao.getById(id)
+                        ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+                    if (snapshot.cryptoVersion != 0 || snapshot.encryptedEnvelopeJson != null) {
+                        throw NoteProtectionFailureException(NoteProtectionError.OperationNotAllowed)
+                    }
+                    val lockedSnapshot = snapshot.copy(
+                        isLocked = true,
+                        lockSalt = null,
+                        lockHash = null,
+                        passwordHint = hint?.trim()?.ifEmpty { null }
+                    )
+                    val prepared = NoteProtectionCoordinator.prepareMigrationFromLegacy(
+                        entity = lockedSnapshot,
+                        passwordChars = passwordChars,
+                        kdfIterations = kdfIterations
+                    )
+                    preparedDek = prepared.dek
+                    val plainScanPath = snapshot.scanDataUrl?.takeIf {
+                        it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) &&
+                            !ProtectedScanStorage.isEncryptedScanFile(context, it)
+                    }
+                    val encryptedScanFile = if (plainScanPath != null ||
+                        snapshot.scanDataUrl?.startsWith("data:image/", ignoreCase = true) == true
+                    ) {
+                        val plainBytes = ProtectedScanStorage.readPlainImageBytesFromSource(context, snapshot.scanDataUrl)
+                        if (plainBytes != null) {
+                            try {
+                                ProtectedScanStorage.encryptAndWriteScanFile(context, id, prepared.dek, plainBytes)
+                            } finally {
+                                CryptoManager.wipe(plainBytes)
+                            }
+                        } else null
+                    } else null
+                    val baseMigrated = NoteProtectionCoordinator.buildMigratedEntity(
+                        fresh = lockedSnapshot,
+                        envelopeJson = prepared.envelopeJson
+                    )
+                    val migratedEntity = if (encryptedScanFile != null) {
+                        baseMigrated.copy(
+                            encryptedScanPath = encryptedScanFile.absolutePath,
+                            hasScan = true
+                        )
+                    } else {
+                        baseMigrated
+                    }
+                    val canDeletePlain = try {
+                        db.withTransaction {
+                            val fresh = noteDao.getById(id)
+                                ?: throw NoteProtectionFailureException(NoteProtectionError.NoteNotFound)
+                            if (fresh.cryptoVersion != 0 || fresh.encryptedEnvelopeJson != null) {
+                                throw NoteProtectionFailureException(NoteProtectionError.OperationNotAllowed)
+                            }
+                            noteDao.upsert(
+                                migratedEntity.copy(
+                                    folderId = fresh.folderId,
+                                    updatedAt = fresh.updatedAt,
+                                    timeFormatted = fresh.timeFormatted,
+                                    dateCategory = fresh.dateCategory,
+                                    isPinned = fresh.isPinned,
+                                    deletedAt = fresh.deletedAt
+                                )
+                            )
+                            if (encryptedScanFile != null && plainScanPath != null) {
+                                !noteDao.getAllOnce().any {
+                                    it.scanDataUrl == plainScanPath || it.encryptedScanPath == plainScanPath
+                                }
+                            } else false
+                        }
+                    } catch (t: Throwable) {
+                        encryptedScanFile?.let { ImageUtils.deleteInternalScanFile(context, it.absolutePath) }
+                        throw t
+                    }
+                    if (canDeletePlain && plainScanPath != null) {
+                        ImageUtils.deleteInternalScanFile(context, plainScanPath)
+                    }
+                }
+                invalidateSessionLocked(id)
+                NoteLockUpdateOutcome.Success
+            } catch (ex: NoteProtectionFailureException) {
+                NoteLockUpdateOutcome.Failure(ex.error)
+            } catch (ex: CancellationException) {
+                currentCoroutineContext().ensureActive()
+                NoteLockUpdateOutcome.Failure(NoteProtectionError.PersistenceFailed)
+            } catch (_: Throwable) {
+                NoteLockUpdateOutcome.Failure(NoteProtectionError.PersistenceFailed)
+            } finally {
+                CryptoManager.wipe(preparedDek)
+            }
+        }
+    }
+
     fun lockNote(id: String) {
         invalidateSessionLocked(id)
     }
@@ -1730,6 +2033,7 @@ class NotesRepository @VisibleForTesting internal constructor(
             noteSessionGenerations.clear()
             noteSessionEnvelopeFingerprints.clear()
             inFlightCommittedFingerprints.clear()
+            decryptedScanDataUrlCache.clear()
             unlockedLegacyIds.value = emptySet()
             unlockedPayloads.value = emptyMap()
             sessionVault.invalidateAll()
@@ -1743,6 +2047,7 @@ class NotesRepository @VisibleForTesting internal constructor(
             noteSessionGenerations.clear()
             noteSessionEnvelopeFingerprints.clear()
             inFlightCommittedFingerprints.clear()
+            decryptedScanDataUrlCache.clear()
             unlockedLegacyIds.value = emptySet()
             unlockedPayloads.value = emptyMap()
             sessionVault.close()
@@ -1786,6 +2091,7 @@ class NotesRepository @VisibleForTesting internal constructor(
             noteSessionGenerations.remove(noteId)
             noteSessionEnvelopeFingerprints.remove(noteId)
             inFlightCommittedFingerprints.remove(noteId)
+            decryptedScanDataUrlCache.remove(noteId)
             unlockedLegacyIds.value = unlockedLegacyIds.value - noteId
             unlockedPayloads.value = unlockedPayloads.value - noteId
             sessionVault.invalidateSession(noteId)
@@ -1799,10 +2105,46 @@ class NotesRepository @VisibleForTesting internal constructor(
             noteSessionGenerations.remove(id)
             noteSessionEnvelopeFingerprints.remove(id)
             inFlightCommittedFingerprints.remove(id)
+            decryptedScanDataUrlCache.remove(id)
             unlockedLegacyIds.value = unlockedLegacyIds.value - id
             unlockedPayloads.value = unlockedPayloads.value - id
             sessionVault.invalidateSession(id)
         }
+    }
+
+    private fun mapV1DomainNote(
+        entity: NoteEntity,
+        isUnlockedTemp: Boolean,
+        decryptedPayload: ProtectedNotePayloadV1?
+    ): Note {
+        val base = NoteProtectionCoordinator.toDomainNote(
+            entity = entity,
+            isUnlockedTemp = isUnlockedTemp,
+            decryptedPayload = decryptedPayload
+        )
+        if (decryptedPayload == null) {
+            return base
+        }
+        val encPath = entity.encryptedScanPath?.takeIf { it.isNotBlank() } ?: return base
+        if (!ProtectedScanStorage.isEncryptedScanFile(context, encPath)) {
+            return base
+        }
+        val cached = decryptedScanDataUrlCache[entity.id]
+        val decryptedDataUrl = if (cached != null && cached.first == encPath) {
+            cached.second
+        } else {
+            runCatching {
+                sessionVault.withDekIfActive(entity.id) { dek ->
+                    ProtectedScanStorage.decryptScanFileToDataUrl(context, entity.id, dek, encPath)
+                }
+            }.getOrNull()?.also { url ->
+                decryptedScanDataUrlCache[entity.id] = encPath to url
+            }
+        }
+        return base.copy(
+            hasScan = !decryptedDataUrl.isNullOrBlank(),
+            scanDataUrl = decryptedDataUrl
+        )
     }
 
     private data class InFlightCommittedState(
@@ -2096,6 +2438,13 @@ class NotesRepository @VisibleForTesting internal constructor(
 
     suspend fun getAllNoteEntitiesOnce(): List<NoteEntity> = noteDao.getAllOnce()
 
+    suspend fun getAllNotesSnapshotOnce(): List<Note> =
+        noteDao.getAllOnce().map { entity -> entity.toDomain(isUnlockedTemp = false) }
+
+    suspend fun getAllFoldersOnce(): List<Folder> = folderDao.getAllOnce().map { it.toDomain() }
+
+    suspend fun getUserProfileOnce(): UserProfile = prefs.userProfileFlow.first()
+
     suspend fun importBackup(
         inFolders: List<Folder>,
         inNotes: List<Note>,
@@ -2115,6 +2464,73 @@ class NotesRepository @VisibleForTesting internal constructor(
         val promotedDefinitivePaths = mutableSetOf<String>()
         var insertedScanPaths = emptySet<String>()
         var existingScanPaths = emptySet<String>()
+
+        // Pré-consulta de IDs existentes e promoção/validação de mídia FORA da transação SQLite
+        val existingNoteIdsSnapshot = noteDao.getAllOnce().map { it.id }.toSet()
+
+        data class PreparedImportNote(
+            val note: Note,
+            val envelopeJson: String?,
+            val isValidV1: Boolean,
+            val restoredScanPath: String?
+        )
+
+        val preparedNotes = mutableListOf<PreparedImportNote>()
+        var preSkippedCount = 0
+        val seenIncomingNoteIds = existingNoteIdsSnapshot.toMutableSet()
+
+        for (n in inNotes) {
+            if (!seenIncomingNoteIds.add(n.id)) {
+                preSkippedCount++
+                n.scanDataUrl?.takeIf { it.isNotBlank() }?.let { skippedRestoredScanPaths.add(it) }
+                continue
+            }
+            val envelopeJson = encryptedEnvelopesByNoteId[n.id]?.takeIf { it.isNotBlank() }
+            val isV1Declared = n.cryptoVersion == CryptoConfig.CRYPTO_VERSION_V1
+            val isValidV1 = if (isV1Declared) {
+                envelopeJson != null && runCatching {
+                    CryptoManager.parseEncryptedNoteEnvelopeJson(envelopeJson)
+                }.isSuccess
+            } else {
+                false
+            }
+            if (isV1Declared && !isValidV1) {
+                // Rejeita nota V1 sem envelope autenticado válido em vez de inserir em texto claro
+                preSkippedCount++
+                n.scanDataUrl?.takeIf { it.isNotBlank() }?.let { skippedRestoredScanPaths.add(it) }
+                continue
+            }
+            val candidateScanPath = n.scanDataUrl?.takeIf { it.isNotBlank() }
+            val restoredScanPath = candidateScanPath?.let { path ->
+                val isEncContainer = ProtectedScanStorage.isEncryptedScanFile(context, path)
+                if (ImageUtils.extractOperationIdFromStagedPath(context, path) != null) {
+                    val promoted = if (isValidV1 && isEncContainer) {
+                        ProtectedScanStorage.promoteStagedEncryptedScanFile(context, path)
+                    } else {
+                        ImageUtils.promoteStagedMediaFile(context, path, "scan")
+                    }
+                    promoted?.also { promotedDefinitivePaths.add(it) }
+                } else {
+                    if (isValidV1 && isEncContainer) {
+                        path.takeIf { ProtectedScanStorage.isValidInternalEncryptedScanFile(context, it) }
+                    } else {
+                        path.takeIf { ImageUtils.isValidInternalMediaImageFile(context, it) }
+                    }
+                }
+            }
+            if (candidateScanPath != null && restoredScanPath == null) {
+                skippedRestoredScanPaths.add(candidateScanPath)
+            }
+            preparedNotes.add(
+                PreparedImportNote(
+                    note = n,
+                    envelopeJson = envelopeJson,
+                    isValidV1 = isValidV1,
+                    restoredScanPath = restoredScanPath
+                )
+            )
+        }
+
         val counts = try {
             db.withTransaction {
                 val curFolders = folderDao.getAllOnce()
@@ -2124,7 +2540,7 @@ class NotesRepository @VisibleForTesting internal constructor(
                     .toSet()
                 val folderIds = curFolders.map { it.id }.toMutableSet()
                 val noteIds = curNotes.map { it.id }.toMutableSet()
-                var skippedCount = 0
+                var skippedCount = preSkippedCount
                 var nextSort = (curFolders.maxOfOrNull { it.sortOrder } ?: 1) + 1
 
                 val freshFolders = mutableListOf<FolderEntity>()
@@ -2138,47 +2554,34 @@ class NotesRepository @VisibleForTesting internal constructor(
                 }
 
                 val freshNotes = mutableListOf<NoteEntity>()
-                for (n in inNotes) {
+                for (item in preparedNotes) {
+                    val n = item.note
                     if (noteIds.contains(n.id)) {
                         skippedCount++
+                        item.restoredScanPath?.let { skippedRestoredScanPaths.add(it) }
                         n.scanDataUrl?.takeIf { it.isNotBlank() }?.let { skippedRestoredScanPaths.add(it) }
                     } else {
                         noteIds.add(n.id)
                         val targetOk = n.folderId != "all" && n.folderId != "trash" && folderIds.contains(n.folderId)
-                        val envelopeJson = encryptedEnvelopesByNoteId[n.id]
-                        val candidateScanPath = n.scanDataUrl?.takeIf { it.isNotBlank() }
-                        val restoredScanPath = candidateScanPath?.let { path ->
-                            if (ImageUtils.extractOperationIdFromStagedPath(context, path) != null) {
-                                ImageUtils.promoteStagedMediaFile(context, path, "scan")?.also { promoted ->
-                                    promotedDefinitivePaths.add(promoted)
-                                }
-                            } else {
-                                path.takeIf { ImageUtils.isValidInternalMediaImageFile(context, it) }
-                            }
-                        }
-                        if (candidateScanPath != null && restoredScanPath == null) {
-                            skippedRestoredScanPaths.add(candidateScanPath)
-                        }
                         val entity = n.copy(
                             folderId = if (targetOk) n.folderId else "notas",
                             deletedAt = n.deletedAt,
                             isUnlockedTemp = false
                         ).toEntity()
-                        val isV1Envelope = n.cryptoVersion == 1 && !envelopeJson.isNullOrBlank()
                         freshNotes.add(
-                            if (isV1Envelope) {
+                            if (item.isValidV1 && item.envelopeJson != null) {
                                 entity.copy(
-                                    cryptoVersion = 1,
-                                    encryptedEnvelopeJson = envelopeJson,
+                                    cryptoVersion = CryptoConfig.CRYPTO_VERSION_V1,
+                                    encryptedEnvelopeJson = item.envelopeJson,
                                     scanDataUrl = null,
-                                    encryptedScanPath = restoredScanPath,
-                                    hasScan = restoredScanPath != null
+                                    encryptedScanPath = item.restoredScanPath,
+                                    hasScan = item.restoredScanPath != null
                                 )
                             } else {
                                 entity.copy(
-                                    scanDataUrl = restoredScanPath,
+                                    scanDataUrl = item.restoredScanPath,
                                     encryptedScanPath = null,
-                                    hasScan = restoredScanPath != null
+                                    hasScan = item.restoredScanPath != null
                                 )
                             }
                         )

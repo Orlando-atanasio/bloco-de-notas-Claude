@@ -19,10 +19,21 @@ object ImageUtils {
         quality: Int = 82
     ): String? {
         return try {
-            val bytes = sourceFile.readBytes()
-            val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            val rotated = applyExifRotation(bytes, rawBitmap)
-            val scaled = scaleBitmap(rotated, maxEdgePx)
+            if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) return null
+            val safeMaxEdge = maxEdgePx.coerceAtLeast(1)
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(sourceFile.absolutePath, boundsOpts)
+            val outW = boundsOpts.outWidth
+            val outH = boundsOpts.outHeight
+            if (outW <= 0 || outH <= 0) return null
+            var sample = 1
+            while (outW / sample > safeMaxEdge * 2 || outH / sample > safeMaxEdge * 2) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val rawBitmap = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts) ?: return null
+            val rotated = applyExifRotationFromFile(sourceFile, rawBitmap)
+            val scaled = scaleBitmap(rotated, safeMaxEdge)
             val dir = File(context.filesDir, "media/$subdir").apply { mkdirs() }
             val outFile = File(dir, "${subdir}_${System.currentTimeMillis()}.jpg")
             FileOutputStream(outFile).use { fos ->
@@ -32,6 +43,8 @@ object ImageUtils {
             if (scaled !== rotated) rotated.recycle()
             scaled.recycle()
             outFile.absolutePath
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }
@@ -152,6 +165,8 @@ object ImageUtils {
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
             decoded.recycle()
             format
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }
@@ -303,19 +318,35 @@ object ImageUtils {
 
     fun decodeSampledBitmap(pathOrUrl: String?, maxEdge: Int = 1024): Bitmap? {
         if (pathOrUrl.isNullOrBlank()) return null
+        val safeMaxEdge = maxEdge.coerceAtLeast(1)
         return try {
-            if (pathOrUrl.startsWith("data:image/")) {
+            if (pathOrUrl.startsWith("data:image/", ignoreCase = true)) {
                 val comma = pathOrUrl.indexOf(',')
                 if (comma < 0) return null
                 val bytes = Base64.decode(pathOrUrl.substring(comma + 1), Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+                val outW = boundsOpts.outWidth
+                val outH = boundsOpts.outHeight
+                if (outW <= 0 || outH <= 0) return null
+                var sample = 1
+                while (outW / sample > safeMaxEdge || outH / sample > safeMaxEdge) {
+                    sample *= 2
+                }
+                BitmapFactory.decodeByteArray(
+                    bytes,
+                    0,
+                    bytes.size,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )
             } else {
                 val file = File(pathOrUrl)
                 if (!file.exists()) return null
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, opts)
+                if (opts.outWidth <= 0 || opts.outHeight <= 0) return null
                 var sample = 1
-                while (opts.outWidth / sample > maxEdge || opts.outHeight / sample > maxEdge) {
+                while (opts.outWidth / sample > safeMaxEdge || opts.outHeight / sample > safeMaxEdge) {
                     sample *= 2
                 }
                 BitmapFactory.decodeFile(
@@ -323,6 +354,8 @@ object ImageUtils {
                     BitmapFactory.Options().apply { inSampleSize = sample }
                 )
             }
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }
@@ -337,9 +370,9 @@ object ImageUtils {
         return Bitmap.createScaledBitmap(src, w, h, true)
     }
 
-    private fun applyExifRotation(bytes: ByteArray, bitmap: Bitmap): Bitmap {
+    private fun applyExifRotationFromFile(sourceFile: File, bitmap: Bitmap): Bitmap {
         return try {
-            val exif = ExifInterface(bytes.inputStream())
+            val exif = ExifInterface(sourceFile.absolutePath)
             val orientation = exif.getAttributeInt(
                 ExifInterface.TAG_ORIENTATION,
                 ExifInterface.ORIENTATION_NORMAL
@@ -353,6 +386,8 @@ object ImageUtils {
             if (degrees == 0f) return bitmap
             val matrix = Matrix().apply { postRotate(degrees) }
             Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (_: OutOfMemoryError) {
+            bitmap
         } catch (_: Exception) {
             bitmap
         }

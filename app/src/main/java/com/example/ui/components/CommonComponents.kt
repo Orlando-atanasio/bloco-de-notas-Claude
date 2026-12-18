@@ -341,13 +341,15 @@ fun ApplePromptDialog(
     cancelText: String,
     subtitle: String? = null,
     isPassword: Boolean = false,
+    isLoading: Boolean = false,
+    errorMessage: String? = null,
     onConfirm: (String) -> Unit,
     onCancel: () -> Unit
 ) {
     var value by remember(title, initialValue) { mutableStateOf(initialValue) }
 
     Dialog(
-        onDismissRequest = onCancel,
+        onDismissRequest = { if (!isLoading) onCancel() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
@@ -388,7 +390,7 @@ fun ApplePromptDialog(
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 16.dp)
-                            .padding(bottom = 16.dp)
+                            .padding(bottom = if (errorMessage.isNullOrBlank()) 16.dp else 6.dp)
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(AnoteColors.BgGrouped)
@@ -406,7 +408,8 @@ fun ApplePromptDialog(
                         }
                         BasicTextField(
                             value = value,
-                            onValueChange = { value = it },
+                            onValueChange = { if (!isLoading) value = it },
+                            enabled = !isLoading,
                             singleLine = true,
                             visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                             keyboardOptions = if (isPassword) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
@@ -421,8 +424,20 @@ fun ApplePromptDialog(
                                 .testTag("prompt_dialog_input")
                         )
                     }
+                    if (!errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = errorMessage,
+                            fontSize = 12.sp,
+                            color = AnoteColors.RedDelete,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 12.dp)
+                                .testTag("prompt_dialog_error")
+                        )
+                    }
                     HorizontalDivider(color = AnoteColors.Divider, thickness = 0.8.dp)
-                    val valid = value.trim().isNotEmpty()
+                    val valid = value.trim().isNotEmpty() && !isLoading
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -431,19 +446,29 @@ fun ApplePromptDialog(
                             .testTag("prompt_dialog_ok"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = confirmText,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (valid) AnoteColors.AmberDark else AnoteColors.AmberDark.copy(alpha = 0.4f)
-                        )
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                color = AnoteColors.AmberDark,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .testTag("prompt_dialog_loading")
+                            )
+                        } else {
+                            Text(
+                                text = confirmText,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (valid) AnoteColors.AmberDark else AnoteColors.AmberDark.copy(alpha = 0.4f)
+                            )
+                        }
                     }
                     HorizontalDivider(color = AnoteColors.Divider, thickness = 0.8.dp)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .clickable(onClick = onCancel)
+                            .clickable(enabled = !isLoading, onClick = onCancel)
                             .testTag("prompt_dialog_cancel"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -451,7 +476,7 @@ fun ApplePromptDialog(
                             text = cancelText,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Normal,
-                            color = AnoteColors.AmberDark
+                            color = if (!isLoading) AnoteColors.AmberDark else AnoteColors.AmberDark.copy(alpha = 0.4f)
                         )
                     }
                 }
@@ -644,8 +669,8 @@ fun PasscodePromptDialog(
     isProtectedMetadataHidden: Boolean = false,
     isUnlocking: Boolean = false
 ) {
-    var password by remember(noteTitle, isProtectedMetadataHidden) { mutableStateOf("") }
-    var localError by remember(noteTitle, isProtectedMetadataHidden) { mutableStateOf(false) }
+    var password by remember(isProtectedMetadataHidden) { mutableStateOf("") }
+    var localError by remember(isProtectedMetadataHidden) { mutableStateOf(false) }
 
     LaunchedEffect(hasError) {
         if (hasError) localError = true

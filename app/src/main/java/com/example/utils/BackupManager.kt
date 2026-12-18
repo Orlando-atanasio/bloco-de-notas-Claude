@@ -244,7 +244,11 @@ object BackupManager {
             } else {
                 entity.scanDataUrl
             }
-            val resolvedScan = ImageUtils.pathOrDataUrlToDataUrl(context, scanSource)
+            val resolvedScan = if (isLockedV1 && ProtectedScanStorage.isEncryptedScanFile(context, scanSource)) {
+                ProtectedScanStorage.readEncryptedScanAsDataUrl(context, scanSource)
+            } else {
+                ImageUtils.pathOrDataUrlToDataUrl(context, scanSource)
+            }
             entity.copy(
                 scanDataUrl = resolvedScan,
                 encryptedScanPath = null,
@@ -544,6 +548,39 @@ object BackupManager {
         return writeShareBackupIntent(context, data, name)
     }
 
+    internal const val MAX_BACKUP_FILE_BYTES = 25 * 1024 * 1024
+
+    private fun readUtf8Bounded(stream: java.io.InputStream, maxBytes: Int = MAX_BACKUP_FILE_BYTES): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        stream.use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    return null
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    internal fun cleanupSharedBackupCache(context: Context, keepFileName: String? = null) {
+        val dir = File(context.cacheDir, "shared_files")
+        if (!dir.exists() || !dir.isDirectory) return
+        val files = dir.listFiles() ?: return
+        for (existing in files) {
+            if (!existing.isFile) continue
+            if (keepFileName != null && existing.name == keepFileName) continue
+            if (existing.name.endsWith(".json", ignoreCase = true)) {
+                runCatching { existing.delete() }
+            }
+        }
+    }
+
     private fun writeShareBackupIntent(
         context: Context,
         data: String,
@@ -552,6 +589,7 @@ object BackupManager {
         return try {
             val fileName = sanitizeBackupName(name ?: "")
             val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
+            cleanupSharedBackupCache(context, keepFileName = fileName)
             val file = File(dir, fileName)
             file.writeText(data, Charsets.UTF_8)
             val uri = FileProvider.getUriForFile(
@@ -567,6 +605,8 @@ object BackupManager {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             BackupShareResult.Ready(Intent.createChooser(sendIntent, "Enviar backup para…"))
+        } catch (_: OutOfMemoryError) {
+            BackupShareResult.Error("Memória insuficiente para preparar o backup.")
         } catch (_: Exception) {
             BackupShareResult.Error("Não foi possível compartilhar o backup.")
         }
@@ -587,10 +627,10 @@ object BackupManager {
 
     fun parseBackupFromUri(context: Context, uri: Uri): BackupParseResult {
         return try {
-            val text = context.contentResolver.openInputStream(uri)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
+            val stream = context.contentResolver.openInputStream(uri)
                 ?: return BackupParseResult.Error("Não foi possível ler o arquivo.")
+            val text = readUtf8Bounded(stream, MAX_BACKUP_FILE_BYTES)
+                ?: return BackupParseResult.Error("Arquivo de backup muito grande (limite: 25 MB).")
 
             val rootEl = JsonParser.parseString(text)
             if (!rootEl.isJsonObject) {
@@ -601,6 +641,8 @@ object BackupManager {
                 return BackupParseResult.PasswordRequired(uri)
             }
             parsePlainBackupObject(context, obj, isEncrypted = false)
+        } catch (_: OutOfMemoryError) {
+            BackupParseResult.Error("Memória insuficiente para ler o arquivo de backup.")
         } catch (_: Exception) {
             BackupParseResult.Error("Não foi possível ler o arquivo.")
         }
@@ -615,10 +657,10 @@ object BackupManager {
             return BackupParseResult.Error("Informe a senha do backup.")
         }
         return try {
-            val text = context.contentResolver.openInputStream(uri)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
+            val stream = context.contentResolver.openInputStream(uri)
                 ?: return BackupParseResult.Error("Não foi possível ler o arquivo.")
+            val text = readUtf8Bounded(stream, MAX_BACKUP_FILE_BYTES)
+                ?: return BackupParseResult.Error("Arquivo de backup muito grande (limite: 25 MB).")
 
             val rootEl = JsonParser.parseString(text)
             if (!rootEl.isJsonObject) {
@@ -661,6 +703,8 @@ object BackupManager {
             parsePlainBackupObject(context, innerEl.asJsonObject, isEncrypted = true)
         } catch (_: CryptoException) {
             BackupParseResult.Error("Senha incorreta ou arquivo de backup inválido.")
+        } catch (_: OutOfMemoryError) {
+            BackupParseResult.Error("Memória insuficiente para abrir o backup criptografado.")
         } catch (_: Exception) {
             BackupParseResult.Error("Não foi possível abrir o backup criptografado.")
         }
@@ -819,17 +863,21 @@ object BackupManager {
                 )
             }?.takeIf { it.isNotEmpty() }
 
-            val rawScan = o.optString("scanDataUrl")
-            val storedScanPath = if (!rawScan.isNullOrBlank()) {
-                ImageUtils.dataUrlToStagedFile(context, rawScan, operationId, "scan")
-            } else null
-
             val cryptoVersion = o.optInt("cryptoVersion") ?: 0
             val encryptedEnvelopeJson = o.optString("encryptedEnvelopeJson")
             val hasV1Envelope = cryptoVersion == 1 && !encryptedEnvelopeJson.isNullOrBlank()
             if (hasV1Envelope) {
                 envelopes[id] = encryptedEnvelopeJson
             }
+
+            val rawScan = o.optString("scanDataUrl")
+            val storedScanPath = if (!rawScan.isNullOrBlank()) {
+                if (hasV1Envelope && rawScan.startsWith(ProtectedScanStorage.ENCRYPTED_SCAN_DATA_URL_PREFIX, ignoreCase = true)) {
+                    ProtectedScanStorage.writeStagedEncryptedScanFromDataUrl(context, rawScan, operationId)
+                } else {
+                    ImageUtils.dataUrlToStagedFile(context, rawScan, operationId, "scan")
+                }
+            } else null
 
             Note(
                 id = id,

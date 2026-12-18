@@ -29,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,9 +58,18 @@ fun TableEditorCard(
     tableIndex: Int = 0,
     onChange: (TableData, String) -> Unit,
     onRemove: () -> Unit,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    headerHighlightRanges: Map<Int, List<IntRange>> = emptyMap(),
+    cellHighlightRanges: Map<Pair<Int, Int>, List<IntRange>> = emptyMap(),
+    activeHeaderCol: Int? = null,
+    activeCell: Pair<Int, Int>? = null
 ) {
     val suffix = if (tableIndex == 0) "" else "_$tableIndex"
+    val latestTable by androidx.compose.runtime.rememberUpdatedState(table)
+    val latestOnChange by androidx.compose.runtime.rememberUpdatedState(onChange)
+    val highlightColor = AnoteColors.AmberDark.copy(alpha = 0.25f)
+    val activeHighlightColor = AnoteColors.AmberDark.copy(alpha = 0.55f)
+
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = AnoteColors.BgCard,
@@ -99,54 +109,36 @@ fun TableEditorCard(
                                     .background(if (AnoteColors.isDark) AnoteColors.BgAccessory else AnoteColors.BgGrouped)
                             ) {
                                 table.headers.forEachIndexed { colIndex, header ->
-                                    var headerTfv by remember(table.id, colIndex) {
-                                        mutableStateOf(TextFieldValue(header, TextRange(header.length)))
-                                    }
-                                    LaunchedEffect(header) {
-                                        if (headerTfv.text != header) {
-                                            headerTfv = TextFieldValue(header, TextRange(header.length))
+                                    androidx.compose.runtime.key(table.id, colIndex) {
+                                        val cellWidthModifier = if (fitsAvailableWidth) {
+                                            Modifier.weight(1f)
+                                        } else {
+                                            Modifier.width(minColWidth)
                                         }
-                                    }
-                                    val cellWidthModifier = if (fitsAvailableWidth) {
-                                        Modifier.weight(1f)
-                                    } else {
-                                        Modifier.width(minColWidth)
-                                    }
-                                    Box(
-                                        modifier = cellWidthModifier
-                                            .testTag("table_header_cell${suffix}_$colIndex")
-                                            .border(0.8.dp, AnoteColors.Divider)
-                                            .padding(8.dp)
-                                    ) {
-                                        if (headerTfv.text.isEmpty()) {
-                                            Text(
-                                                text = "Coluna ${colIndex + 1}",
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = AnoteColors.TextTertiary
-                                            )
-                                        }
-                                        BasicTextField(
-                                            value = headerTfv,
-                                            onValueChange = { next ->
-                                                if (!enabled) return@BasicTextField
-                                                val textChanged = next.text != headerTfv.text
-                                                headerTfv = next
-                                                if (textChanged) {
-                                                    val nextHeaders = table.headers.toMutableList().apply { set(colIndex, next.text) }
-                                                    onChange(table.copy(headers = nextHeaders), "table_typing")
-                                                }
+                                        val ranges = headerHighlightRanges[colIndex].orEmpty()
+                                        val isActiveCol = activeHeaderCol == colIndex
+                                        TableCellEditor(
+                                            tableId = table.id,
+                                            cellKey = colIndex,
+                                            value = header,
+                                            placeholder = "Coluna ${colIndex + 1}",
+                                            isHeader = true,
+                                            enabled = enabled,
+                                            highlightRanges = ranges,
+                                            isActiveSearchCell = isActiveCol,
+                                            highlightColor = highlightColor,
+                                            activeHighlightColor = activeHighlightColor,
+                                            onTextChange = { nextText ->
+                                                val current = latestTable
+                                                if (colIndex !in current.headers.indices) return@TableCellEditor
+                                                val nextHeaders = current.headers.toMutableList().apply { set(colIndex, nextText) }
+                                                latestOnChange(current.copy(headers = nextHeaders), "table_typing")
                                             },
-                                            readOnly = !enabled,
-                                            textStyle = TextStyle(
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = AnoteColors.TextPrimary
-                                            ),
-                                            cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("table_header_input${suffix}_$colIndex")
+                                            boxModifier = cellWidthModifier
+                                                .testTag("table_header_cell${suffix}_$colIndex")
+                                                .border(0.8.dp, if (isActiveCol) AnoteColors.AmberDark else AnoteColors.Divider)
+                                                .padding(8.dp),
+                                            inputTestTag = "table_header_input${suffix}_$colIndex"
                                         )
                                     }
                                 }
@@ -154,53 +146,50 @@ fun TableEditorCard(
 
                             // Body rows
                             table.rows.forEachIndexed { rowIndex, row ->
-                                Row(
-                                    modifier = if (fitsAvailableWidth) Modifier.fillMaxWidth() else Modifier
-                                ) {
-                                    for (colIndex in 0 until colCount) {
-                                        val cell = row.getOrElse(colIndex) { "" }
-                                        var cellTfv by remember(table.id, rowIndex, colIndex) {
-                                            mutableStateOf(TextFieldValue(cell, TextRange(cell.length)))
-                                        }
-                                        LaunchedEffect(cell) {
-                                            if (cellTfv.text != cell) {
-                                                cellTfv = TextFieldValue(cell, TextRange(cell.length))
-                                            }
-                                        }
-                                        val cellWidthModifier = if (fitsAvailableWidth) {
-                                            Modifier.weight(1f)
-                                        } else {
-                                            Modifier.width(minColWidth)
-                                        }
-                                        Box(
-                                            modifier = cellWidthModifier
-                                                .testTag("table_cell${suffix}_${rowIndex}_${colIndex}")
-                                                .background(AnoteColors.BgCard)
-                                                .border(0.8.dp, AnoteColors.Divider)
-                                                .padding(8.dp)
-                                        ) {
-                                            BasicTextField(
-                                                value = cellTfv,
-                                                onValueChange = { next ->
-                                                    if (!enabled) return@BasicTextField
-                                                    val textChanged = next.text != cellTfv.text
-                                                    cellTfv = next
-                                                    if (textChanged) {
-                                                        val normalizedRow = List(colCount) { idx -> row.getOrElse(idx) { "" } }
-                                                        val nextRows = table.rows.mapIndexed { rIdx, r ->
-                                                            if (rIdx == rowIndex) normalizedRow.mapIndexed { cIdx, c -> if (cIdx == colIndex) next.text else c }
-                                                            else r
+                                androidx.compose.runtime.key(table.id, rowIndex) {
+                                    Row(
+                                        modifier = if (fitsAvailableWidth) Modifier.fillMaxWidth() else Modifier
+                                    ) {
+                                        for (colIndex in 0 until colCount) {
+                                            androidx.compose.runtime.key(colIndex) {
+                                                val cell = row.getOrElse(colIndex) { "" }
+                                                val cellWidthModifier = if (fitsAvailableWidth) {
+                                                    Modifier.weight(1f)
+                                                } else {
+                                                    Modifier.width(minColWidth)
+                                                }
+                                                val ranges = cellHighlightRanges[rowIndex to colIndex].orEmpty()
+                                                val isActiveCell = activeCell == (rowIndex to colIndex)
+                                                TableCellEditor(
+                                                    tableId = table.id,
+                                                    cellKey = rowIndex * 1024 + colIndex,
+                                                    value = cell,
+                                                    placeholder = null,
+                                                    isHeader = false,
+                                                    enabled = enabled,
+                                                    highlightRanges = ranges,
+                                                    isActiveSearchCell = isActiveCell,
+                                                    highlightColor = highlightColor,
+                                                    activeHighlightColor = activeHighlightColor,
+                                                    onTextChange = { nextText ->
+                                                        val current = latestTable
+                                                        if (rowIndex !in current.rows.indices) return@TableCellEditor
+                                                        val curRow = current.rows[rowIndex]
+                                                        val curColCount = current.headers.size.coerceAtLeast(1)
+                                                        val normalizedRow = List(curColCount) { idx ->
+                                                            if (idx == colIndex) nextText else curRow.getOrElse(idx) { "" }
                                                         }
-                                                        onChange(table.copy(rows = nextRows), "table_typing")
-                                                    }
-                                                },
-                                                readOnly = !enabled,
-                                                textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),
-                                                cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("table_cell_input${suffix}_${rowIndex}_${colIndex}")
-                                            )
+                                                        val nextRows = current.rows.toMutableList().apply { set(rowIndex, normalizedRow) }
+                                                        latestOnChange(current.copy(rows = nextRows), "table_typing")
+                                                    },
+                                                    boxModifier = cellWidthModifier
+                                                        .testTag("table_cell${suffix}_${rowIndex}_${colIndex}")
+                                                        .background(AnoteColors.BgCard)
+                                                        .border(0.8.dp, if (isActiveCell) AnoteColors.AmberDark else AnoteColors.Divider)
+                                                        .padding(8.dp),
+                                                    inputTestTag = "table_cell_input${suffix}_${rowIndex}_${colIndex}"
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -279,14 +268,16 @@ fun TableEditorCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clickable {
                                     val newRow = List(table.headers.size) { "" }
                                     onChange(table.copy(rows = table.rows + listOf(newRow)), "discrete")
                                 }
+                                .padding(horizontal = 4.dp)
                                 .testTag("table_add_row$suffix")
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = null, tint = AnoteColors.TextSecondary, modifier = Modifier.size(16.dp))
@@ -296,11 +287,13 @@ fun TableEditorCard(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clickable {
                                     val nextHeaders = table.headers + ""
                                     val nextRows = table.rows.map { it + "" }
                                     onChange(table.copy(headers = nextHeaders, rows = nextRows), "discrete")
                                 }
+                                .padding(horizontal = 4.dp)
                                 .testTag("table_add_col$suffix")
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = null, tint = AnoteColors.TextSecondary, modifier = Modifier.size(16.dp))
@@ -311,7 +304,9 @@ fun TableEditorCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clickable(onClick = onRemove)
+                            .padding(horizontal = 4.dp)
                             .testTag("table_remove$suffix")
                     ) {
                         Icon(Icons.Filled.DeleteOutline, contentDescription = null, tint = AnoteColors.RedDelete, modifier = Modifier.size(15.dp))
@@ -323,4 +318,82 @@ fun TableEditorCard(
         }
     }
 }
+
+@Composable
+private fun TableCellEditor(
+    tableId: String,
+    cellKey: Int,
+    value: String,
+    placeholder: String?,
+    isHeader: Boolean,
+    enabled: Boolean,
+    highlightRanges: List<IntRange>,
+    isActiveSearchCell: Boolean,
+    highlightColor: androidx.compose.ui.graphics.Color,
+    activeHighlightColor: androidx.compose.ui.graphics.Color,
+    onTextChange: (String) -> Unit,
+    boxModifier: Modifier,
+    inputTestTag: String
+) {
+    var tfv by remember(tableId, cellKey) {
+        mutableStateOf(TextFieldValue(value, TextRange(value.length)))
+    }
+    LaunchedEffect(value) {
+        if (tfv.text != value) {
+            tfv = TextFieldValue(value, TextRange(value.length))
+        }
+    }
+    val visualTransformation = remember(highlightRanges, isActiveSearchCell, highlightColor, activeHighlightColor) {
+        if (highlightRanges.isEmpty()) {
+            androidx.compose.ui.text.input.VisualTransformation.None
+        } else {
+            androidx.compose.ui.text.input.VisualTransformation { text ->
+                val highlighted = com.example.utils.InNoteSearch.applyHighlights(
+                    source = text,
+                    ranges = highlightRanges,
+                    activeRange = if (isActiveSearchCell) highlightRanges.firstOrNull() else null,
+                    highlightColor = highlightColor,
+                    activeHighlightColor = activeHighlightColor
+                )
+                androidx.compose.ui.text.input.TransformedText(
+                    highlighted,
+                    androidx.compose.ui.text.input.OffsetMapping.Identity
+                )
+            }
+        }
+    }
+    Box(modifier = boxModifier) {
+        if (placeholder != null && tfv.text.isEmpty()) {
+            Text(
+                text = placeholder,
+                fontSize = 15.sp,
+                fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                color = AnoteColors.TextTertiary
+            )
+        }
+        BasicTextField(
+            value = tfv,
+            onValueChange = { next ->
+                if (!enabled) return@BasicTextField
+                val textChanged = next.text != tfv.text
+                tfv = next
+                if (textChanged) {
+                    onTextChange(next.text)
+                }
+            },
+            readOnly = !enabled,
+            textStyle = TextStyle(
+                fontSize = 15.sp,
+                fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                color = AnoteColors.TextPrimary
+            ),
+            visualTransformation = visualTransformation,
+            cursorBrush = SolidColor(AnoteColors.AmberDark),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(inputTestTag)
+        )
+    }
+}
+
 

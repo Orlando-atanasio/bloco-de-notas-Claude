@@ -81,6 +81,7 @@ fun CameraCaptureModal(
     var cameraError by remember { mutableStateOf("") }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    var activeTempFile by remember { mutableStateOf<File?>(null) }
 
     var capturedBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(capturedPath) {
@@ -95,6 +96,10 @@ fun CameraCaptureModal(
     DisposableEffect(Unit) {
         onDispose {
             cameraProviderRef?.unbindAll()
+            activeTempFile?.let { tmp ->
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
+            activeTempFile = null
         }
     }
 
@@ -279,6 +284,7 @@ fun CameraCaptureModal(
                                 val capture = imageCapture ?: return@clickable
                                 isProcessingPhoto = true
                                 val tempFile = File(context.cacheDir, "cam_tmp_${System.currentTimeMillis()}.jpg")
+                                activeTempFile = tempFile
                                 val opts = ImageCapture.OutputFileOptions.Builder(tempFile).build()
                                 capture.takePicture(
                                     opts,
@@ -297,6 +303,7 @@ fun CameraCaptureModal(
                                                         )
                                                     } finally {
                                                         tempFile.delete()
+                                                        if (activeTempFile === tempFile) activeTempFile = null
                                                     }
                                                 }
                                                 isProcessingPhoto = false
@@ -310,6 +317,7 @@ fun CameraCaptureModal(
 
                                         override fun onError(exception: ImageCaptureException) {
                                             tempFile.delete()
+                                            if (activeTempFile === tempFile) activeTempFile = null
                                             isProcessingPhoto = false
                                             cameraError = "Não foi possível capturar a foto."
                                         }
@@ -319,12 +327,22 @@ fun CameraCaptureModal(
                             .testTag("camera_shutter_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(54.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                        )
+                        if (isProcessingPhoto) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("camera_processing_spinner")
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                            )
+                        }
                     }
                 }
             }

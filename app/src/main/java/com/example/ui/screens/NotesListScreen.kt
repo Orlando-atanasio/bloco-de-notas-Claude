@@ -143,6 +143,7 @@ fun NotesListScreen(
     var showMoveSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showPurgeTrashConfirm by remember { mutableStateOf(false) }
+    var pendingPurgeNoteId by remember { mutableStateOf<String?>(null) }
     val searchFocusRequester = remember { FocusRequester() }
 
     val showSearchBar = isSearchOpen || searchQuery.isNotEmpty()
@@ -692,7 +693,7 @@ fun NotesListScreen(
                                             TrashNoteRow(
                                                 note = note,
                                                 onRestore = { onRestoreNote(note.id) },
-                                                onPurge = { onPurgeNote(note.id) }
+                                                onPurge = { pendingPurgeNoteId = note.id }
                                             )
                                         } else {
                                             SwipeableNoteRow(
@@ -859,7 +860,7 @@ fun NotesListScreen(
                                         else onOpenNote(note)
                                     },
                                     onRestore = { onRestoreNote(note.id) },
-                                    onPurge = { onPurgeNote(note.id) }
+                                    onPurge = { pendingPurgeNoteId = note.id }
                                 )
                             }
                         }
@@ -969,6 +970,22 @@ fun NotesListScreen(
                 onPurgeTrash()
             },
             onCancel = { showPurgeTrashConfirm = false }
+        )
+    }
+
+    val purgeTargetId = pendingPurgeNoteId
+    if (purgeTargetId != null) {
+        AppleConfirmDialog(
+            title = "Excluir definitivamente?",
+            message = "Esta nota será apagada para sempre e não poderá ser recuperada.",
+            confirmText = "Excluir",
+            cancelText = "Cancelar",
+            destructive = true,
+            onConfirm = {
+                pendingPurgeNoteId = null
+                onPurgeNote(purgeTargetId)
+            },
+            onCancel = { pendingPurgeNoteId = null }
         )
     }
 }

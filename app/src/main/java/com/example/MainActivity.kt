@@ -148,6 +148,8 @@ fun AnoteVoceRoot(
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val pendingRestore by viewModel.pendingRestore.collectAsStateWithLifecycle()
     val pendingEncryptedRestoreUri by viewModel.pendingEncryptedRestoreUri.collectAsStateWithLifecycle()
+    val isUnlockingEncryptedBackup by viewModel.isUnlockingEncryptedBackup.collectAsStateWithLifecycle()
+    val encryptedBackupError by viewModel.encryptedBackupError.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
     val editorRevision by viewModel.editorRevision.collectAsStateWithLifecycle()
@@ -257,6 +259,8 @@ fun AnoteVoceRoot(
                             },
                             hasLockedNotes = hasLockedNotes,
                             pendingEncryptedRestoreUri = pendingEncryptedRestoreUri,
+                            isUnlockingEncryptedBackup = isUnlockingEncryptedBackup,
+                            encryptedBackupError = encryptedBackupError,
                             onSaveEncryptedBackup = { name, folder, pwd ->
                                 viewModel.saveEncryptedBackupToDevice(name, folder, pwd)
                             },

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -153,6 +154,8 @@ import com.example.ui.components.TextColorSheet
 import com.example.ui.theme.AnoteColors
 import com.example.utils.CryptoConfig
 import com.example.utils.ImageUtils
+import com.example.utils.InNoteSearch
+import com.example.utils.InNoteSearchMatch
 import com.example.utils.NoteLockRemovalOutcome
 import com.example.utils.NoteProtectionError
 import com.example.utils.ProtectedNotePasswordChangeOutcome
@@ -300,22 +303,32 @@ fun NoteEditorScreen(
     }
     var lastEditorRevision by remember(note.id) { mutableIntStateOf(editorRevision) }
 
-    // In-note search
+    // In-note search (title + body + checklist + tables) with visual highlight
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var searchIndex by remember { mutableIntStateOf(0) }
-    val searchMatches = remember(isSearchOpen, searchText, note.body) {
+    val searchMatches = remember(isSearchOpen, searchText, note.title, note.body, note.checklist, note.table, note.tables) {
         if (!isSearchOpen || searchText.isEmpty()) emptyList()
-        else {
-            val q = searchText.lowercase()
-            val bodyLower = note.body.lowercase()
-            val list = mutableListOf<Int>()
-            var idx = bodyLower.indexOf(q)
-            while (idx >= 0 && list.size < 200) {
-                list.add(idx)
-                idx = bodyLower.indexOf(q, idx + 1)
+        else InNoteSearch.findMatches(note, searchText)
+    }
+    val safeSearchIndex = if (searchMatches.isEmpty()) 0 else searchIndex.coerceIn(0, searchMatches.lastIndex)
+    val activeSearchMatch = searchMatches.getOrNull(safeSearchIndex)
+    val searchHighlightColor = AnoteColors.AmberDark.copy(alpha = 0.25f)
+    val activeSearchHighlightColor = AnoteColors.AmberDark.copy(alpha = 0.55f)
+    val titleFocusRequester = remember(note.id) { FocusRequester() }
+    var pendingTitleSearchSelection by remember(note.id) { mutableStateOf<TextRange?>(null) }
+
+    BackHandler(
+        enabled = isSearchOpen || activeBrush != null || showTextColorTray || showHighlighterTray
+    ) {
+        when {
+            isSearchOpen -> {
+                isSearchOpen = false
+                searchText = ""
             }
-            list
+            activeBrush != null -> activeBrush = null
+            showTextColorTray -> showTextColorTray = false
+            showHighlighterTray -> showHighlighterTray = false
         }
     }
 
@@ -1218,9 +1231,10 @@ fun NoteEditorScreen(
                         }
                         if (searchText.isNotEmpty()) {
                             Text(
-                                text = if (searchMatches.isNotEmpty()) "${searchIndex + 1}/${searchMatches.size}" else "0",
+                                text = if (searchMatches.isNotEmpty()) "${safeSearchIndex + 1}/${searchMatches.size}" else "0",
                                 fontSize = 12.sp,
-                                color = AnoteColors.TextSecondary
+                                color = AnoteColors.TextSecondary,
+                                modifier = Modifier.testTag("in_note_search_count")
                             )
                             if (searchMatches.isNotEmpty()) {
                                 Text(
@@ -1228,28 +1242,58 @@ fun NoteEditorScreen(
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = AnoteColors.AmberDark,
-                                    modifier = Modifier.clickable {
-                                        val next = (searchIndex + 1) % searchMatches.size
-                                        searchIndex = next
-                                        val start = searchMatches[next]
-                                        val targetDesc = slotDescriptors.firstOrNull {
-                                            start in it.globalStart..it.globalEnd
-                                        } ?: slotDescriptors.last()
-                                        val localStart = (start - targetDesc.globalStart).coerceIn(0, targetDesc.globalEnd - targetDesc.globalStart)
-                                        val localEnd = (localStart + searchText.length).coerceAtMost(targetDesc.globalEnd - targetDesc.globalStart)
-                                        slotFieldValues[targetDesc.key]?.let { fv ->
-                                            slotFieldValues[targetDesc.key] = fv.copy(selection = TextRange(localStart, localEnd))
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clickable {
+                                            val next = (safeSearchIndex + 1) % searchMatches.size
+                                            searchIndex = next
+                                            when (val hit = searchMatches[next]) {
+                                                is InNoteSearchMatch.Title -> {
+                                                    val maxLen = note.title.length
+                                                    pendingTitleSearchSelection = TextRange(
+                                                        hit.start.coerceIn(0, maxLen),
+                                                        hit.end.coerceIn(0, maxLen)
+                                                    )
+                                                    scope.launch {
+                                                        runCatching { titleFocusRequester.requestFocus() }
+                                                        editorScrollState.animateScrollTo(0)
+                                                    }
+                                                }
+                                                is InNoteSearchMatch.Body -> {
+                                                    val targetDesc = slotDescriptors.firstOrNull {
+                                                        hit.globalStart in it.globalStart until it.globalEnd
+                                                    } ?: slotDescriptors.lastOrNull {
+                                                        hit.globalStart >= it.globalStart
+                                                    } ?: slotDescriptors.last()
+                                                    val slotLen = targetDesc.globalEnd - targetDesc.globalStart
+                                                    val localStart = (hit.globalStart - targetDesc.globalStart).coerceIn(0, slotLen)
+                                                    val localEnd = (hit.globalEnd - targetDesc.globalStart).coerceIn(localStart, slotLen)
+                                                    slotFieldValues[targetDesc.key]?.let { fv ->
+                                                        slotFieldValues[targetDesc.key] = fv.copy(selection = TextRange(localStart, localEnd))
+                                                    }
+                                                    val slotTop = slotTopYPx[targetDesc.key] ?: 0
+                                                    val lineOffset = slotTextLayouts[targetDesc.key]?.let { layout ->
+                                                        val safeOffset = localStart.coerceIn(0, layout.layoutInput.text.length)
+                                                        layout.getBoundingBox(safeOffset).top.toInt()
+                                                    } ?: 0
+                                                    scope.launch {
+                                                        runCatching { slotFocusRequesters[targetDesc.key]?.requestFocus() }
+                                                        editorScrollState.animateScrollTo((slotTop + lineOffset - 80).coerceAtLeast(0))
+                                                    }
+                                                }
+                                                is InNoteSearchMatch.Checklist -> {
+                                                    scope.launch {
+                                                        runCatching { checklistFocusRequesters[hit.itemId]?.requestFocus() }
+                                                    }
+                                                }
+                                                is InNoteSearchMatch.TableHeader,
+                                                is InNoteSearchMatch.TableCell -> {
+                                                    // Realce visual direto na célula correspondente via TableEditorCard
+                                                }
+                                            }
                                         }
-                                        val slotTop = slotTopYPx[targetDesc.key] ?: 0
-                                        val lineOffset = slotTextLayouts[targetDesc.key]?.let { layout ->
-                                            val safeOffset = localStart.coerceIn(0, layout.layoutInput.text.length)
-                                            layout.getBoundingBox(safeOffset).top.toInt()
-                                        } ?: 0
-                                        scope.launch {
-                                            runCatching { slotFocusRequesters[targetDesc.key]?.requestFocus() }
-                                            editorScrollState.animateScrollTo((slotTop + lineOffset - 80).coerceAtLeast(0))
-                                        }
-                                    }
+                                        .padding(horizontal = 4.dp)
+                                        .testTag("in_note_search_next")
                                 )
                             }
                         }
@@ -1837,6 +1881,7 @@ fun NoteEditorScreen(
                     ) {
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .size(38.dp)
                                 .shadow(4.dp, CircleShape)
                                 .clip(CircleShape)
@@ -1925,6 +1970,17 @@ fun NoteEditorScreen(
                     )
                 }
             }
+            LaunchedEffect(pendingTitleSearchSelection) {
+                val pendingSel = pendingTitleSearchSelection ?: return@LaunchedEffect
+                val maxLen = titleFieldValue.text.length
+                titleFieldValue = titleFieldValue.copy(
+                    selection = TextRange(
+                        pendingSel.start.coerceIn(0, maxLen),
+                        pendingSel.end.coerceIn(0, maxLen)
+                    )
+                )
+                pendingTitleSearchSelection = null
+            }
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (titleFieldValue.text.isEmpty()) {
                     Text(
@@ -1933,6 +1989,28 @@ fun NoteEditorScreen(
                         fontWeight = FontWeight.Bold,
                         color = AnoteColors.TextSecondary
                     )
+                }
+                val titleHighlightRanges = remember(searchMatches) {
+                    searchMatches.filterIsInstance<InNoteSearchMatch.Title>().map { it.start until it.end }
+                }
+                val activeTitleHighlightRange = (activeSearchMatch as? InNoteSearchMatch.Title)?.let { it.start until it.end }
+                val titleVisualTransformation = remember(titleHighlightRanges, activeTitleHighlightRange, searchHighlightColor, activeSearchHighlightColor) {
+                    if (titleHighlightRanges.isEmpty()) {
+                        androidx.compose.ui.text.input.VisualTransformation.None
+                    } else {
+                        androidx.compose.ui.text.input.VisualTransformation { text ->
+                            androidx.compose.ui.text.input.TransformedText(
+                                InNoteSearch.applyHighlights(
+                                    source = text,
+                                    ranges = titleHighlightRanges,
+                                    activeRange = activeTitleHighlightRange,
+                                    highlightColor = searchHighlightColor,
+                                    activeHighlightColor = activeSearchHighlightColor
+                                ),
+                                androidx.compose.ui.text.input.OffsetMapping.Identity
+                            )
+                        }
+                    }
                 }
                 BasicTextField(
                     value = titleFieldValue,
@@ -1946,6 +2024,7 @@ fun NoteEditorScreen(
                         }
                     },
                     readOnly = isV1ReadOnly,
+                    visualTransformation = titleVisualTransformation,
                     textStyle = TextStyle(
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
@@ -1956,6 +2035,7 @@ fun NoteEditorScreen(
                     cursorBrush = SolidColor(AnoteColors.AmberDark),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(titleFocusRequester)
                         .testTag("editor_title_input")
                 )
             }
@@ -2055,6 +2135,40 @@ fun NoteEditorScreen(
                             color = AnoteColors.TextSecondary
                         )
                     }
+                    val slotHighlightRanges = remember(searchMatches, desc.globalStart, desc.globalEnd) {
+                        searchMatches.filterIsInstance<InNoteSearchMatch.Body>().mapNotNull { hit ->
+                            val s = (hit.globalStart - desc.globalStart).coerceAtLeast(0)
+                            val e = (hit.globalEnd - desc.globalStart).coerceAtMost(desc.globalEnd - desc.globalStart)
+                            if (hit.globalEnd > desc.globalStart && hit.globalStart < desc.globalEnd && e > s) {
+                                s until e
+                            } else null
+                        }
+                    }
+                    val activeSlotHighlightRange = (activeSearchMatch as? InNoteSearchMatch.Body)?.let { hit ->
+                        if (hit.globalEnd > desc.globalStart && hit.globalStart < desc.globalEnd) {
+                            val s = (hit.globalStart - desc.globalStart).coerceAtLeast(0)
+                            val e = (hit.globalEnd - desc.globalStart).coerceAtMost(desc.globalEnd - desc.globalStart)
+                            if (e > s) s until e else null
+                        } else null
+                    }
+                    val bodyVisualTransformation = remember(slotHighlightRanges, activeSlotHighlightRange, searchHighlightColor, activeSearchHighlightColor) {
+                        if (slotHighlightRanges.isEmpty()) {
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                        } else {
+                            androidx.compose.ui.text.input.VisualTransformation { text ->
+                                androidx.compose.ui.text.input.TransformedText(
+                                    InNoteSearch.applyHighlights(
+                                        source = text,
+                                        ranges = slotHighlightRanges,
+                                        activeRange = activeSlotHighlightRange,
+                                        highlightColor = searchHighlightColor,
+                                        activeHighlightColor = activeSearchHighlightColor
+                                    ),
+                                    androidx.compose.ui.text.input.OffsetMapping.Identity
+                                )
+                            }
+                        }
+                    }
                     BasicTextField(
                         value = fieldValue,
                         onValueChange = { incoming ->
@@ -2086,6 +2200,7 @@ fun NoteEditorScreen(
                             }
                         },
                         readOnly = isV1ReadOnly,
+                        visualTransformation = bodyVisualTransformation,
                         textStyle = TextStyle(
                             fontSize = fontSizeSp.sp,
                             lineHeight = bodyLineHeight,
@@ -2224,6 +2339,32 @@ fun NoteEditorScreen(
                                 if (itemTfv.text.isEmpty()) {
                                     Text("Item", fontSize = 17.sp, color = AnoteColors.TextTertiary)
                                 }
+                                val checklistHighlightRanges = remember(searchMatches, item.id) {
+                                    searchMatches.filterIsInstance<InNoteSearchMatch.Checklist>()
+                                        .filter { it.itemId == item.id }
+                                        .map { it.start until it.end }
+                                }
+                                val activeChecklistRange = (activeSearchMatch as? InNoteSearchMatch.Checklist)
+                                    ?.takeIf { it.itemId == item.id }
+                                    ?.let { it.start until it.end }
+                                val checklistVisualTransformation = remember(checklistHighlightRanges, activeChecklistRange, searchHighlightColor, activeSearchHighlightColor) {
+                                    if (checklistHighlightRanges.isEmpty()) {
+                                        androidx.compose.ui.text.input.VisualTransformation.None
+                                    } else {
+                                        androidx.compose.ui.text.input.VisualTransformation { text ->
+                                            androidx.compose.ui.text.input.TransformedText(
+                                                InNoteSearch.applyHighlights(
+                                                    source = text,
+                                                    ranges = checklistHighlightRanges,
+                                                    activeRange = activeChecklistRange,
+                                                    highlightColor = searchHighlightColor,
+                                                    activeHighlightColor = activeSearchHighlightColor
+                                                ),
+                                                androidx.compose.ui.text.input.OffsetMapping.Identity
+                                            )
+                                        }
+                                    }
+                                }
                                 BasicTextField(
                                     value = itemTfv,
                                     onValueChange = { next ->
@@ -2246,6 +2387,7 @@ fun NoteEditorScreen(
                                         }
                                     },
                                     readOnly = isV1ReadOnly,
+                                    visualTransformation = checklistVisualTransformation,
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                     keyboardActions = KeyboardActions(onNext = {
@@ -2302,10 +2444,29 @@ fun NoteEditorScreen(
                     is EditorBlock.ChecklistBlock -> renderChecklistSection()
                     is EditorBlock.TableBlock -> {
                         key(block.key) {
+                            val headerHighlights = remember(searchMatches, block.tableIndex) {
+                                searchMatches.filterIsInstance<InNoteSearchMatch.TableHeader>()
+                                    .filter { it.tableIndex == block.tableIndex }
+                                    .groupBy({ it.colIndex }, { it.start until it.end })
+                            }
+                            val cellHighlights = remember(searchMatches, block.tableIndex) {
+                                searchMatches.filterIsInstance<InNoteSearchMatch.TableCell>()
+                                    .filter { it.tableIndex == block.tableIndex }
+                                    .groupBy({ it.rowIndex to it.colIndex }, { it.start until it.end })
+                            }
+                            val activeHeaderCol = (activeSearchMatch as? InNoteSearchMatch.TableHeader)
+                                ?.takeIf { it.tableIndex == block.tableIndex }?.colIndex
+                            val activeCell = (activeSearchMatch as? InNoteSearchMatch.TableCell)
+                                ?.takeIf { it.tableIndex == block.tableIndex }
+                                ?.let { it.rowIndex to it.colIndex }
                             TableEditorCard(
                                 table = block.table,
                                 tableIndex = block.tableIndex,
                                 enabled = !isV1ReadOnly,
+                                headerHighlightRanges = headerHighlights,
+                                cellHighlightRanges = cellHighlights,
+                                activeHeaderCol = activeHeaderCol,
+                                activeCell = activeCell,
                                 onChange = { updatedTbl, kind ->
                                     if (isV1ReadOnly) return@TableEditorCard
                                     val nextTables = resolvedTables.mapIndexed { idx, existing ->

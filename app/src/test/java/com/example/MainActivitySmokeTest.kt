@@ -230,12 +230,17 @@ class MainActivitySmokeTest {
             composeRule.onAllNodesWithText("Nota Temporaria Lixeira").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Switch back to list view so TrashNoteRow's delete icon is active, then purge immediately
+        // Switch back to list view so TrashNoteRow's delete icon is active, confirm purge dialog (B2), and verify removal
         composeRule.onNodeWithTag("notes_view_mode_button").performClick()
         composeRule.waitUntil(timeoutMillis = 5000) {
             composeRule.onAllNodesWithContentDescription("Apagar definitivamente").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithContentDescription("Apagar definitivamente").performClick()
+        composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.onAllNodesWithText("Excluir definitivamente?").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Excluir definitivamente?").assertIsDisplayed()
+        composeRule.onNodeWithText("Excluir").performClick()
         composeRule.waitUntil(timeoutMillis = 5000) {
             composeRule.onAllNodesWithText("Nota Temporaria Lixeira").fetchSemanticsNodes().isEmpty()
         }

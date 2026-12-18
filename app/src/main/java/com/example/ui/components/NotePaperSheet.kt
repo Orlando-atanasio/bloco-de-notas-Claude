@@ -33,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -123,6 +124,7 @@ fun TextColorSheet(
                 Box(
                     modifier = Modifier
                         .testTag("page_color_default_button")
+                        .minimumInteractiveComponentSize()
                         .height(34.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color.White)
@@ -156,6 +158,7 @@ fun TextColorSheet(
                     Box(
                         modifier = Modifier
                             .testTag("paper_category_${category.name.lowercase()}")
+                            .minimumInteractiveComponentSize()
                             .height(34.dp)
                             .clip(RoundedCornerShape(17.dp))
                             .background(if (active) AnoteColors.AmberDark else AnoteColors.BgCard)
@@ -226,6 +229,7 @@ fun TextColorSheet(
                                     Box(
                                         modifier = Modifier
                                             .testTag("page_color_option_$idx")
+                                            .minimumInteractiveComponentSize()
                                             .size(40.dp)
                                             .shadow(if (active) 3.dp else 1.5.dp, CircleShape)
                                             .clip(CircleShape)

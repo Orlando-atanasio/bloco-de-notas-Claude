@@ -72,6 +72,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -167,6 +168,8 @@ fun FoldersScreen(
     onShareBackup: (name: String) -> Unit,
     hasLockedNotes: Boolean = false,
     pendingEncryptedRestoreUri: android.net.Uri? = null,
+    isUnlockingEncryptedBackup: Boolean = false,
+    encryptedBackupError: String? = null,
     onSaveEncryptedBackup: (name: String, folder: String, password: CharArray) -> Unit = { _, _, _ -> },
     onShareEncryptedBackup: (name: String, password: CharArray) -> Unit = { _, _ -> },
     onUnlockEncryptedRestore: (android.net.Uri, CharArray) -> Unit = { _, _ -> },
@@ -1528,6 +1531,8 @@ fun FoldersScreen(
             confirmText = "Abrir",
             cancelText = "Cancelar",
             isPassword = true,
+            isLoading = isUnlockingEncryptedBackup,
+            errorMessage = encryptedBackupError,
             onConfirm = { pwd ->
                 onUnlockEncryptedRestore(pendingEncryptedRestoreUri, pwd.toCharArray())
             },
@@ -1624,6 +1629,7 @@ private fun NewFolderSheet(
                         if (folderName.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .size(20.dp)
                                     .clip(CircleShape)
                                     .background(AnoteColors.TextSecondary)

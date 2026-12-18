@@ -47,7 +47,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -167,6 +169,12 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingEncryptedRestoreUri = MutableStateFlow<Uri?>(null)
     val pendingEncryptedRestoreUri: StateFlow<Uri?> = _pendingEncryptedRestoreUri.asStateFlow()
+
+    private val _isUnlockingEncryptedBackup = MutableStateFlow(false)
+    val isUnlockingEncryptedBackup: StateFlow<Boolean> = _isUnlockingEncryptedBackup.asStateFlow()
+
+    private val _encryptedBackupError = MutableStateFlow<String?>(null)
+    val encryptedBackupError: StateFlow<String?> = _encryptedBackupError.asStateFlow()
 
     // Global undo/redo for the active note body
     private val bodyHistory = mutableListOf<BodyHistoryEntry>()
@@ -321,7 +329,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveShareToFolder(folderId: String) {
         val draft = _shareQueue.value.firstOrNull() ?: return
-        _shareQueue.value = _shareQueue.value.drop(1)
+        val remaining = _shareQueue.value.drop(1)
+        _shareQueue.value = remaining
+        if (remaining.isEmpty()) lastShareKey = null
         viewModelScope.launch {
             val created = repository.createNote(folderId, draft.title, draft.body)
             seedHistoryFor(created)
@@ -333,7 +343,9 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun discardPendingShare() {
-        _shareQueue.value = _shareQueue.value.drop(1)
+        val remaining = _shareQueue.value.drop(1)
+        _shareQueue.value = remaining
+        if (remaining.isEmpty()) lastShareKey = null
     }
 
     // Navigation
@@ -734,6 +746,54 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun flushPendingSavesBeforeLockSync(targetNoteId: String?) {
+        val jobsToJoin: List<Job>
+        val itemsToPersist: List<Pair<String, PendingNoteSave>>
+        synchronized(pendingSaveLock) {
+            if (targetNoteId != null) {
+                pendingSaveTimers.remove(targetNoteId)?.cancel()
+                val pending = pendingSaves.remove(targetNoteId)
+                itemsToPersist = if (pending != null) listOf(targetNoteId to pending) else emptyList()
+                jobsToJoin = listOfNotNull(activeSaveJobs[targetNoteId]).filter { it.isActive }
+            } else {
+                pendingSaveTimers.values.forEach { it.cancel() }
+                pendingSaveTimers.clear()
+                itemsToPersist = pendingSaves.entries.map { it.key to it.value }
+                pendingSaves.clear()
+                jobsToJoin = activeSaveJobs.values.filter { it.isActive }
+            }
+        }
+        if (itemsToPersist.isEmpty() && jobsToJoin.isEmpty()) return
+        runBlocking {
+            withTimeoutOrNull(1_500L) {
+                for (job in jobsToJoin) {
+                    runCatching { job.join() }
+                }
+                if (itemsToPersist.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        for ((id, item) in itemsToPersist) {
+                            if (item.isProtectedV1) {
+                                val expectedGen = item.expectedGen
+                                if (expectedGen != null && expectedGen > 0L) {
+                                    runCatching {
+                                        repository.editProtectedNoteV1(
+                                            noteId = id,
+                                            expectedSessionGeneration = expectedGen,
+                                            bumpTimestamp = true,
+                                            transform = item.composedTransform
+                                        )
+                                    }
+                                }
+                            } else {
+                                runCatching { repository.updateNote(item.latestNote) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private fun cancelPendingNoteSave(noteId: String) {
         synchronized(pendingSaveLock) {
             pendingSaveTimers.remove(noteId)?.cancel()
@@ -1050,9 +1110,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             _viewMode.value = ViewMode.NOTES_LIST
         }
         viewModelScope.launch {
-            flushPendingNoteSave(noteId)
-            repository.softDeleteNote(noteId)
-            showToast("Nota movida para Apagadas.")
+            try {
+                flushPendingNoteSave(noteId)
+                val moved = repository.softDeleteNote(noteId)
+                if (moved) {
+                    showToast("Nota movida para Apagadas.")
+                } else {
+                    showToast("Não foi possível mover a nota para Apagadas.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                showToast("Erro ao mover a nota para Apagadas.")
+            }
         }
     }
 
@@ -1094,8 +1164,18 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     fun restoreNote(noteId: String) {
         registerUserActivity()
         viewModelScope.launch {
-            repository.restoreNote(noteId)
-            showToast("Nota restaurada.")
+            try {
+                val restored = repository.restoreNote(noteId)
+                if (restored) {
+                    showToast("Nota restaurada.")
+                } else {
+                    showToast("Nota não encontrada para restauração.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                showToast("Erro ao restaurar a nota.")
+            }
         }
     }
 
@@ -1105,8 +1185,16 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _selectedNoteIds.value = _selectedNoteIds.value - noteId
         viewModelScope.launch {
             try {
-                repository.purgeNote(noteId)
-                showToast("Nota excluída definitivamente.")
+                val deleted = repository.purgeNote(noteId)
+                if (deleted) {
+                    showToast("Nota excluída definitivamente.")
+                } else {
+                    showToast("Nota não encontrada para exclusão.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                showToast("Erro ao excluir a nota definitivamente.")
             } finally {
                 _optimisticallyPurgedIds.value = _optimisticallyPurgedIds.value - noteId
             }
@@ -1122,8 +1210,16 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         exitSelectionMode()
         viewModelScope.launch {
             try {
-                repository.purgeTrash()
-                showToast("Lixeira esvaziada.")
+                val deletedCount = repository.purgeTrash()
+                if (deletedCount > 0) {
+                    showToast("Lixeira esvaziada ($deletedCount nota(s)).")
+                } else {
+                    showToast("A lixeira já está vazia.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                showToast("Erro ao esvaziar a lixeira.")
             } finally {
                 if (trashedIds.isNotEmpty()) {
                     _optimisticallyPurgedIds.value = _optimisticallyPurgedIds.value - trashedIds
@@ -1136,12 +1232,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         registerUserActivity()
         viewModelScope.launch {
             flushPendingNoteSave(noteId)
-            val (salt, hash) = withContext(Dispatchers.Default) {
-                val s = LockUtils.generateSalt()
-                val h = LockUtils.hashPassword(password, s)
-                s to h
-            }
             val cleanHint = hint.trim().ifEmpty { null }
+            val passwordChars = password.toCharArray()
             activeV1SessionGenerations.remove(noteId)
             noteSessionEpoch(noteId).incrementAndGet()
             noteUnlockSeq(noteId).incrementAndGet()
@@ -1153,9 +1245,14 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             if (historyNoteId == noteId || currentNote.value?.id == noteId) {
                 clearBodyHistory()
             }
-            when (val outcome = repository.setNoteLock(noteId, true, salt, hash, cleanHint)) {
+            val outcome = try {
+                repository.protectNoteWithPasswordV1(noteId, passwordChars, cleanHint)
+            } finally {
+                CryptoManager.wipeChars(passwordChars)
+            }
+            when (outcome) {
                 is NoteLockUpdateOutcome.Success -> {
-                    showToast("Nota protegida e bloqueada.")
+                    showToast("Nota protegida e criptografada.")
                 }
                 is NoteLockUpdateOutcome.Failure -> {
                     showToast(outcome.error.userMessage)
@@ -1248,7 +1345,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lockNote(noteId: String) {
-        cancelPendingNoteSave(noteId)
+        flushPendingSavesBeforeLockSync(targetNoteId = noteId)
         activeV1SessionGenerations.remove(noteId)
         noteSessionEpoch(noteId).incrementAndGet()
         noteUnlockSeq(noteId).incrementAndGet()
@@ -1274,7 +1371,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun lockAllNotes() {
-        cancelAllPendingV1OrTimerSaves(clearAll = false)
+        flushPendingSavesBeforeLockSync(targetNoteId = null)
         activeV1SessionGenerations.clear()
         uiGlobalSessionEpoch.incrementAndGet()
         repository.lockAllNotes()
@@ -1543,11 +1640,14 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             flushAllPendingNoteSaves()
             val result: BackupActionResult = withContext(Dispatchers.IO) {
+                val freshFolders = repository.getAllFoldersOnce()
+                val freshNotes = repository.getAllNotesSnapshotOnce()
+                val freshProfile = repository.getUserProfileOnce()
                 BackupManager.saveBackupToDevice(
                     getApplication(),
-                    folders.value,
-                    notes.value,
-                    userProfile.value,
+                    freshFolders,
+                    freshNotes,
+                    freshProfile,
                     name,
                     folder
                 )
@@ -1562,12 +1662,14 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             val result: BackupActionResult = try {
                 flushAllPendingNoteSaves()
                 withContext(Dispatchers.IO) {
+                    val freshFolders = repository.getAllFoldersOnce()
                     val entities = repository.getAllNoteEntitiesOnce()
+                    val freshProfile = repository.getUserProfileOnce()
                     BackupManager.saveEncryptedBackupToDevice(
                         context = getApplication(),
-                        folders = folders.value,
+                        folders = freshFolders,
                         noteEntities = entities,
-                        profile = userProfile.value,
+                        profile = freshProfile,
                         name = name,
                         folderName = folder,
                         password = password
@@ -1585,17 +1687,20 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             flushAllPendingNoteSaves()
             when (val result = withContext(Dispatchers.IO) {
+                val freshFolders = repository.getAllFoldersOnce()
+                val freshNotes = repository.getAllNotesSnapshotOnce()
+                val freshProfile = repository.getUserProfileOnce()
                 BackupManager.prepareShareBackup(
                     getApplication(),
-                    folders.value,
-                    notes.value,
-                    userProfile.value,
+                    freshFolders,
+                    freshNotes,
+                    freshProfile,
                     name
                 )
             }) {
                 is BackupShareResult.Ready -> onReady(result.intent)
                 is BackupShareResult.Blocked -> showToast(result.message)
-                is BackupShareResult.Error -> onReady(null)
+                is BackupShareResult.Error -> showToast(result.message)
             }
         }
     }
@@ -1606,12 +1711,14 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             val result = try {
                 flushAllPendingNoteSaves()
                 withContext(Dispatchers.IO) {
+                    val freshFolders = repository.getAllFoldersOnce()
                     val entities = repository.getAllNoteEntitiesOnce()
+                    val freshProfile = repository.getUserProfileOnce()
                     BackupManager.prepareShareEncryptedBackup(
                         context = getApplication(),
-                        folders = folders.value,
+                        folders = freshFolders,
                         noteEntities = entities,
-                        profile = userProfile.value,
+                        profile = freshProfile,
                         name = name,
                         password = password
                     )
@@ -1622,7 +1729,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             when (result) {
                 is BackupShareResult.Ready -> onReady(result.intent)
                 is BackupShareResult.Blocked -> showToast(result.message)
-                is BackupShareResult.Error -> onReady(null)
+                is BackupShareResult.Error -> showToast(result.message)
             }
         }
     }
@@ -1638,14 +1745,23 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                         withContext(Dispatchers.IO) { releaseParsedBackupResources(previous) }
                     }
                 }
-                is BackupParseResult.PasswordRequired -> _pendingEncryptedRestoreUri.value = res.uri
+                is BackupParseResult.PasswordRequired -> {
+                    _encryptedBackupError.value = null
+                    _pendingEncryptedRestoreUri.value = res.uri
+                }
                 is BackupParseResult.Error -> showToast(res.message)
             }
         }
     }
 
     fun unlockEncryptedBackup(uri: Uri, password: CharArray) {
+        if (_isUnlockingEncryptedBackup.value) {
+            CryptoManager.wipeChars(password)
+            return
+        }
         registerUserActivity()
+        _isUnlockingEncryptedBackup.value = true
+        _encryptedBackupError.value = null
         viewModelScope.launch {
             val res = try {
                 withContext(Dispatchers.IO) {
@@ -1653,9 +1769,11 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 CryptoManager.wipeChars(password)
+                _isUnlockingEncryptedBackup.value = false
             }
             when (res) {
                 is BackupParseResult.Success -> {
+                    _encryptedBackupError.value = null
                     _pendingEncryptedRestoreUri.value = null
                     val previous = _pendingRestore.value
                     _pendingRestore.value = res.data
@@ -1663,13 +1781,19 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                         withContext(Dispatchers.IO) { releaseParsedBackupResources(previous) }
                     }
                 }
-                is BackupParseResult.PasswordRequired -> showToast("Informe a senha do backup.")
-                is BackupParseResult.Error -> showToast(res.message)
+                is BackupParseResult.PasswordRequired -> {
+                    _encryptedBackupError.value = "Informe a senha do backup."
+                }
+                is BackupParseResult.Error -> {
+                    _encryptedBackupError.value = res.message
+                }
             }
         }
     }
 
     fun cancelEncryptedRestore() {
+        _isUnlockingEncryptedBackup.value = false
+        _encryptedBackupError.value = null
         _pendingEncryptedRestoreUri.value = null
     }
 
@@ -1678,7 +1802,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         _pendingRestore.value = null
         viewModelScope.launch {
             try {
-                val (addedFolders, addedNotes, _) = withContext(Dispatchers.IO) {
+                val (addedFolders, addedNotes, skipped) = withContext(Dispatchers.IO) {
                     repository.importBackup(
                         data.folders,
                         data.notes,
@@ -1687,7 +1811,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                         data.restoreOperationId
                     )
                 }
-                showToast("Backup restaurado: $addedNotes nota(s), $addedFolders pasta(s).")
+                val suffix = if (skipped > 0) " ($skipped ignorado(s))" else ""
+                showToast("Backup restaurado: $addedNotes nota(s), $addedFolders pasta(s)$suffix.")
             } catch (e: CancellationException) {
                 withContext(NonCancellable + Dispatchers.IO) {
                     releaseParsedBackupResources(data)

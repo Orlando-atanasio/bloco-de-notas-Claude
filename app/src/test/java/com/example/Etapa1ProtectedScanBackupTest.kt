@@ -702,7 +702,9 @@ class Etapa1ProtectedScanBackupTest {
             kdfIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
         )
         assertTrue(built is BackupBuildResult.Success)
-        assertTrue(editedScanFile.delete())
+        assertFalse("JPEG em texto claro já deve ter sido removido após cifragem V1", editedScanFile.exists())
+        val savedEncPath = db.noteDao().getById(noteId)!!.encryptedScanPath!!
+        assertTrue(File(savedEncPath).delete())
 
         val parsed = parseEncryptedBackupFile((built as BackupBuildResult.Success).json, "e1_edited.json", backupPass)
         val freshDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
@@ -717,12 +719,20 @@ class Etapa1ProtectedScanBackupTest {
                 kdfIterations = CryptoConfig.MIN_PBKDF2_ITERATIONS
             )
             freshRepo.importBackup(parsed.folders, parsed.notes, parsed.profile, parsed.encryptedEnvelopesByNoteId)
+            val restoredEntity = freshDb.noteDao().getById(noteId)!!
+            assertNotNull(restoredEntity.encryptedScanPath)
+            val diskBytes = File(restoredEntity.encryptedScanPath!!).readBytes()
+            assertFalse("Scan V1 em repouso não pode ter header JPEG em texto claro", diskBytes.size >= 3 && diskBytes[0] == 0xFF.toByte() && diskBytes[1] == 0xD8.toByte() && diskBytes[2] == 0xFF.toByte())
+            assertTrue("Scan V1 em repouso deve usar container cifrado AVS1", com.example.utils.ProtectedScanStorage.isEncryptedScanFile(context, restoredEntity.encryptedScanPath))
+
             val unlocked = freshRepo.unlockAndMigrateNote(noteId, notePass)
             assertTrue(unlocked is NoteUnlockOutcome.Success)
             val domain = (unlocked as NoteUnlockOutcome.Success).unlockedNote
             assertTrue(domain.hasScan)
             assertNotNull(domain.scanDataUrl)
-            assertEquals(editedSha, sha256(File(domain.scanDataUrl!!).readBytes()))
+            assertTrue("Scan desbloqueado deve ser decifrado em memória como data URL", domain.scanDataUrl!!.startsWith("data:image/"))
+            val decodedBytes = Base64.getDecoder().decode(domain.scanDataUrl!!.substringAfter(','))
+            assertEquals(editedSha, sha256(decodedBytes))
             assertNotNull(ImageUtils.decodeSampledBitmap(domain.scanDataUrl, 800))
         } finally {
             freshDb.close()
