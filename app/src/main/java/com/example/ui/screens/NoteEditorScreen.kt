@@ -292,8 +292,16 @@ fun NoteEditorScreen(
         }
     }
 
-    // Session-only font size (resets to 17 per note)
-    var fontSizeSp by remember(note.id) { mutableIntStateOf(17) }
+    // Persisted per-note font size (defaults to 17)
+    var fontSizeSp by remember(note.id) {
+        mutableIntStateOf(note.format?.fontSizeSp?.takeIf { it in FONT_SIZES } ?: 17)
+    }
+    LaunchedEffect(note.id, note.format?.fontSizeSp) {
+        val persisted = note.format?.fontSizeSp?.takeIf { it in FONT_SIZES } ?: 17
+        if (fontSizeSp != persisted) {
+            fontSizeSp = persisted
+        }
+    }
 
     // Inline B/I/U/S typing & selection state for the body only (never affects the title)
     var typingStyle by remember(note.id) {
@@ -1806,9 +1814,11 @@ fun NoteEditorScreen(
                                     if (fontSizeStep > 0) AnoteColors.AmberDark.copy(alpha = 0.14f)
                                     else Color.Transparent
                                 )
-                                .clickable {
+                                .clickable(enabled = !isV1ReadOnly) {
                                     val nextIdx = (fontSizeStep + 1) % FONT_SIZES.size
-                                    fontSizeSp = FONT_SIZES[nextIdx]
+                                    val nextSize = FONT_SIZES[nextIdx]
+                                    fontSizeSp = nextSize
+                                    onUpdateFormat((note.format ?: NoteFormat()).copy(fontSizeSp = nextSize))
                                 }
                                 .testTag("toolbar_font_size_button"),
                             contentAlignment = Alignment.Center

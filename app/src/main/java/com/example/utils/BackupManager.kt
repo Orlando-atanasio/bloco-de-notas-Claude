@@ -827,6 +827,7 @@ object BackupManager {
                 val beforeChk = if (fo.has("tableBeforeChecklist") && !fo.get("tableBeforeChecklist").isJsonNull) {
                     fo.optBoolean("tableBeforeChecklist", false)
                 } else null
+                val fontSizeSp = fo.optInt("fontSizeSp")?.takeIf { it in listOf(17, 20, 24, 28) }
                 NoteFormat(
                     hierarchy = validHierarchy,
                     bold = fo.optBoolean("bold", false),
@@ -835,7 +836,8 @@ object BackupManager {
                     strikethrough = fo.optBoolean("strikethrough", false),
                     checklistPosition = checklistPos,
                     tablePosition = tablePos,
-                    tableBeforeChecklist = beforeChk
+                    tableBeforeChecklist = beforeChk,
+                    fontSizeSp = fontSizeSp
                 )
             }
 

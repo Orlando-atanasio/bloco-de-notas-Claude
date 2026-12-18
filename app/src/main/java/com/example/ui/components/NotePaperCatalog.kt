@@ -26,6 +26,7 @@ val HIGHLIGHT_COLOR_OPTIONS = listOf(
 )
 
 val PAGE_COLOR_OPTIONS = listOf(
+    // Originais (mantidos na ordem atual)
     ColorOption("#FACC15", "Amarelo"),
     ColorOption("#4ADE80", "Verde"),
     ColorOption("#F9A8D4", "Rosa"),
@@ -37,7 +38,24 @@ val PAGE_COLOR_OPTIONS = listOf(
     ColorOption("#EFEFEF", "Cinza"),
     ColorOption("#FFE2D2", "Pêssego"),
     ColorOption("#E1AFAC", "Rosa Antigo"),
-    ColorOption("#99B898", "Sálvia")
+    ColorOption("#99B898", "Sálvia"),
+    // Novas cores modernas
+    ColorOption("#EF4444", "Vermelho"),
+    ColorOption("#9F1239", "Vinho"),
+    ColorOption("#FB7185", "Coral"),
+    ColorOption("#DB2777", "Framboesa"),
+    ColorOption("#8B5E3C", "Marrom"),
+    ColorOption("#5C3D2E", "Café"),
+    ColorOption("#C68B59", "Caramelo"),
+    ColorOption("#C2410C", "Terracota"),
+    ColorOption("#CA8A04", "Dourado"),
+    ColorOption("#5EEAD4", "Menta"),
+    ColorOption("#166534", "Verde Floresta"),
+    ColorOption("#0D9488", "Verde-Água"),
+    ColorOption("#0E7490", "Azul Petróleo"),
+    ColorOption("#1E3A8A", "Azul Marinho"),
+    ColorOption("#818CF8", "Lavanda"),
+    ColorOption("#475569", "Grafite")
 )
 
 enum class PaperCategory(val label: String, val sectionTitle: String) {

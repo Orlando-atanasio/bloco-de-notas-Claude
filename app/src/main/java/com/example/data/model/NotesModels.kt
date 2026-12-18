@@ -22,7 +22,8 @@ data class NoteFormat(
     val strikethrough: Boolean = false,
     val checklistPosition: Int? = null,
     val tablePosition: Int? = null,
-    val tableBeforeChecklist: Boolean? = null
+    val tableBeforeChecklist: Boolean? = null,
+    val fontSizeSp: Int? = null
 )
 
 data class InlineFormatState(
