@@ -1,6 +1,7 @@
 package com.example.utils
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -338,8 +339,13 @@ object RichTextSpans {
 
         return buildAnnotatedString {
             for (sp in effectiveSpans) {
-                val fgColor = parseHexColor(sp.color) ?: defaultTextColor
+                val explicitFgColor = parseHexColor(sp.color)
                 val bgColor = parseHexColor(sp.bg) ?: Color.Unspecified
+                val fgColor = resolveReadableTextColor(
+                    explicitFgColor = explicitFgColor,
+                    defaultTextColor = defaultTextColor,
+                    bgColor = bgColor
+                )
                 val spanBold = (sp.bold == true) || isBold
                 val spanItalic = (sp.italic == true) || isItalic
                 val spanUnderline = (sp.underline == true) || isUnderline
@@ -365,6 +371,36 @@ object RichTextSpans {
                 append(sp.text)
                 pop()
             }
+        }
+    }
+
+    private fun contrastRatio(a: Color, b: Color): Float {
+        val lumA = a.luminance()
+        val lumB = b.luminance()
+        val lighter = maxOf(lumA, lumB)
+        val darker = minOf(lumA, lumB)
+        return (lighter + 0.05f) / (darker + 0.05f)
+    }
+
+    private fun resolveReadableTextColor(
+        explicitFgColor: Color?,
+        defaultTextColor: Color,
+        bgColor: Color
+    ): Color {
+        val candidate = explicitFgColor ?: defaultTextColor
+        if (bgColor == Color.Unspecified || bgColor.alpha <= 0.1f) {
+            return candidate
+        }
+        val minContrast = if (explicitFgColor == null) 4.5f else 2.5f
+        if (contrastRatio(candidate, bgColor) >= minContrast) {
+            return candidate
+        }
+        val darkInk = Color(0xFF1C1C1E)
+        val lightInk = Color.White
+        return if (contrastRatio(darkInk, bgColor) >= contrastRatio(lightInk, bgColor)) {
+            darkInk
+        } else {
+            lightInk
         }
     }
 

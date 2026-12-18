@@ -19,22 +19,28 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.LazyListState
@@ -44,6 +50,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -111,14 +119,19 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -180,6 +193,8 @@ fun FoldersScreen(
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val listState = rememberLazyListState()
     var isSearchOpen by remember { mutableStateOf(false) }
     var sidebarSearchQuery by remember { mutableStateOf("") }
@@ -323,6 +338,8 @@ fun FoldersScreen(
         if (!isDrawerOpen) {
             isSearchOpen = false
             sidebarSearchQuery = ""
+            focusManager.clearFocus()
+            keyboardController?.hide()
             menuFolderId = null
             draggedFolderId = null
             dragStartCustomIndex = -1
@@ -332,9 +349,17 @@ fun FoldersScreen(
         }
     }
 
+    LaunchedEffect(isSearchOpen, sidebarSearchQuery) {
+        if (isSearchOpen) {
+            listState.scrollToItem(0)
+        }
+    }
+
     BackHandler(enabled = isDrawerOpen && isSearchOpen) {
         isSearchOpen = false
         sidebarSearchQuery = ""
+        focusManager.clearFocus()
+        keyboardController?.hide()
     }
 
     Scaffold(
@@ -345,7 +370,7 @@ fun FoldersScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                    .padding(start = 10.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
@@ -354,13 +379,13 @@ fun FoldersScreen(
                         .weight(1f)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(onClick = onCloseDrawer)
-                        .padding(vertical = 2.dp, horizontal = 2.dp)
+                        .padding(vertical = 2.dp)
                         .testTag("drawer_header_collapse")
                 ) {
                     // Official App Logo (prominent hero badge)
                     Box(
                         modifier = Modifier
-                            .size(58.dp)
+                            .size(50.dp)
                             .shadow(4.dp, CircleShape)
                             .clip(CircleShape)
                             .background(Color(0xFF08203E))
@@ -378,7 +403,7 @@ fun FoldersScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Column(
                         modifier = Modifier
@@ -387,8 +412,9 @@ fun FoldersScreen(
                     ) {
                         val titlePrefix = stringResource(R.string.header_brand_title_prefix)
                         val titleAccent = stringResource(R.string.header_brand_title_accent)
-                        Text(
-                            text = buildAnnotatedString {
+                        val textMeasurer = rememberTextMeasurer()
+                        val titleText = remember(titlePrefix, titleAccent) {
+                            buildAnnotatedString {
                                 withStyle(
                                     SpanStyle(
                                         color = AnoteColors.TextPrimary,
@@ -405,13 +431,51 @@ fun FoldersScreen(
                                 ) {
                                     append(titleAccent)
                                 }
-                            },
-                            fontSize = 24.sp,
-                            lineHeight = 27.sp,
-                            letterSpacing = (-0.4).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                            }
+                        }
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val maxWidthPx = with(density) {
+                                (maxWidth - 2.dp).coerceAtLeast(0.dp).toPx()
+                            }.toInt()
+                            val (fittedFontSizeSp, fitsSingleLine) = remember(
+                                titleText,
+                                maxWidthPx,
+                                density.fontScale,
+                                density.density,
+                                textMeasurer
+                            ) {
+                                val candidates = listOf(24f, 22f, 21f, 20f, 19f, 18f, 17f, 16f, 15f, 14f, 13f, 12f)
+                                val matchingSize = candidates.firstOrNull { sizeSp ->
+                                    val measured = textMeasurer.measure(
+                                        text = titleText,
+                                        style = TextStyle(
+                                            fontSize = sizeSp.sp,
+                                            lineHeight = (sizeSp + 3f).sp,
+                                            letterSpacing = if (sizeSp >= 20f) (-0.4).sp else (-0.2).sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Clip
+                                    )
+                                    measured.size.width <= maxWidthPx
+                                }
+                                if (matchingSize != null) {
+                                    matchingSize to true
+                                } else {
+                                    12f to false
+                                }
+                            }
+                            Text(
+                                text = titleText,
+                                fontSize = fittedFontSizeSp.sp,
+                                lineHeight = (fittedFontSizeSp + 3f).sp,
+                                letterSpacing = if (fittedFontSizeSp >= 20f) (-0.4).sp else (-0.2).sp,
+                                maxLines = if (fitsSingleLine) 1 else 2,
+                                softWrap = !fitsSingleLine,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = stringResource(R.string.header_brand_subtitle),
@@ -425,17 +489,23 @@ fun FoldersScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .size(width = 40.dp, height = 48.dp)
                             .clip(CircleShape)
+                            .background(
+                                if (isSearchOpen) AnoteColors.Amber.copy(alpha = 0.22f)
+                                else Color.Transparent
+                            )
                             .clickable {
                                 if (isSearchOpen) {
                                     isSearchOpen = false
                                     sidebarSearchQuery = ""
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
                                 } else {
                                     isSearchOpen = true
                                 }
@@ -466,19 +536,56 @@ fun FoldersScreen(
                         )
                     }
                     Box(
-                        modifier = Modifier
-                            .size(width = 40.dp, height = 48.dp)
-                            .clip(CircleShape)
-                            .clickable { onSelectFolder("trash") }
-                            .testTag("folders_trash_button"),
+                        modifier = Modifier.size(width = 40.dp, height = 48.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
-                            contentDescription = stringResource(R.string.open_trash),
-                            tint = AnoteColors.AmberDark,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .clickable { onSelectFolder("trash") }
+                                .testTag("folders_trash_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = if (trashCount > 0) {
+                                    "${stringResource(R.string.open_trash)} ($trashCount)"
+                                } else {
+                                    stringResource(R.string.open_trash)
+                                },
+                                tint = AnoteColors.AmberDark,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        if (trashCount > 0) {
+                            val badgeText = if (trashCount > 99) "99+" else trashCount.toString()
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 4.dp, end = 0.dp)
+                                    .widthIn(min = 18.dp)
+                                    .height(18.dp)
+                                    .shadow(2.dp, CircleShape)
+                                    .border(1.5.dp, AnoteColors.BgGrouped, CircleShape)
+                                    .background(AnoteColors.RedDelete, CircleShape)
+                                    .padding(horizontal = if (badgeText.length > 1) 5.dp else 0.dp)
+                                    .testTag("folders_trash_count_badge"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = badgeText,
+                                    color = Color.White,
+                                    style = TextStyle(
+                                        fontSize = 10.sp,
+                                        lineHeight = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -573,9 +680,12 @@ fun FoldersScreen(
                 .padding(innerPadding)
         ) {
             if (isSearchOpen) {
-                LaunchedEffect(Unit) {
+                LaunchedEffect(isSearchOpen) {
+                    withFrameNanos { }
                     runCatching { searchFocusRequester.requestFocus() }
+                    keyboardController?.show()
                 }
+                val searchRowInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -588,7 +698,14 @@ fun FoldersScreen(
                             .height(42.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(AnoteColors.BgSearch)
-                            .padding(horizontal = 10.dp),
+                            .clickable(
+                                interactionSource = searchRowInteraction,
+                                indication = null
+                            ) {
+                                runCatching { searchFocusRequester.requestFocus() }
+                                keyboardController?.show()
+                            }
+                            .padding(start = 10.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -603,13 +720,19 @@ fun FoldersScreen(
                                 Text(
                                     text = stringResource(R.string.search_all_notes_placeholder),
                                     fontSize = 15.sp,
-                                    color = AnoteColors.TextSecondary
+                                    color = AnoteColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             BasicTextField(
                                 value = sidebarSearchQuery,
                                 onValueChange = { sidebarSearchQuery = it },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = { keyboardController?.hide() }
+                                ),
                                 textStyle = TextStyle(fontSize = 15.sp, color = AnoteColors.TextPrimary),
                                 cursorBrush = SolidColor(AnoteColors.AmberDark),
                                 modifier = Modifier
@@ -621,18 +744,29 @@ fun FoldersScreen(
                         if (sidebarSearchQuery.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
-                                    .size(20.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
-                                    .background(AnoteColors.TextSecondary)
-                                    .clickable { sidebarSearchQuery = "" },
+                                    .clickable {
+                                        sidebarSearchQuery = ""
+                                        runCatching { searchFocusRequester.requestFocus() }
+                                        keyboardController?.show()
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Limpar busca",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(12.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(AnoteColors.TextSecondary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Limpar busca",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -640,6 +774,8 @@ fun FoldersScreen(
                         onClick = {
                             isSearchOpen = false
                             sidebarSearchQuery = ""
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
                         }
                     ) {
                         Text("Cancelar", color = AnoteColors.AmberDark, fontSize = 15.sp)
@@ -699,8 +835,16 @@ fun FoldersScreen(
                     }
                 }
 
+                val imeExtraBottomPadding = if (isSearchOpen) {
+                    (WindowInsets.ime.asPaddingValues().calculateBottomPadding() -
+                        innerPadding.calculateBottomPadding()).coerceAtLeast(0.dp)
+                } else {
+                    0.dp
+                }
+
                 LazyColumn(
                     state = listState,
+                    contentPadding = PaddingValues(bottom = imeExtraBottomPadding),
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = 16.dp)
@@ -789,15 +933,17 @@ fun FoldersScreen(
                         }
                     }
 
-                    item(key = "sidebar_search_notes_header") {
-                        Text(
-                            text = "NOTAS (${searchResults.size})",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AnoteColors.TextSecondary,
-                            letterSpacing = 0.8.sp,
-                            modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 8.dp)
-                        )
+                    if (searchResults.isNotEmpty()) {
+                        item(key = "sidebar_search_notes_header") {
+                            Text(
+                                text = "NOTAS (${searchResults.size})",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AnoteColors.TextSecondary,
+                                letterSpacing = 0.8.sp,
+                                modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 8.dp)
+                            )
+                        }
                     }
 
                     if (searchResults.isEmpty() && folderResults.isEmpty()) {
@@ -932,7 +1078,7 @@ fun FoldersScreen(
                             Spacer(modifier = Modifier.height(16.dp))
                         }
                     }
-                }
+                } else {
 
                 item {
                     Row(
@@ -1299,6 +1445,7 @@ fun FoldersScreen(
                 }
 
                 item(key = "bottom_spacer") { Spacer(modifier = Modifier.height(24.dp)) }
+                }
             }
 
                 // Smooth interactive vertical scrollbar (zero recomposition/relayout during scroll)
