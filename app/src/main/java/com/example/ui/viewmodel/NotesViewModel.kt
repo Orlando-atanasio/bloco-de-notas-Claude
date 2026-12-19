@@ -16,6 +16,7 @@ import com.example.data.model.NoteFormat
 import com.example.data.model.ShareDraft
 import com.example.data.model.TableData
 import com.example.data.model.UserProfile
+import com.example.data.model.sortedAlphabeticallyPtBr
 import com.example.data.repository.NotesRepository
 import androidx.annotation.VisibleForTesting
 import com.example.utils.BackupActionResult
@@ -515,10 +516,10 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Folder CRUD
-    fun createFolder(name: String) {
+    fun createFolder(name: String, icon: String? = null) {
         registerUserActivity()
         viewModelScope.launch {
-            repository.createFolder(name)
+            repository.createFolder(name = name, icon = icon)
         }
     }
 
@@ -526,6 +527,13 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         registerUserActivity()
         viewModelScope.launch {
             repository.updateFolderName(id, newName)
+        }
+    }
+
+    fun updateFolder(id: String, newName: String, icon: String?) {
+        registerUserActivity()
+        viewModelScope.launch {
+            repository.updateFolder(id, newName, icon)
         }
     }
 
@@ -538,6 +546,16 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         mutable.add(toCustomIndex, item)
         viewModelScope.launch {
             repository.reorderFolders(mutable.map { it.id })
+        }
+    }
+
+    fun sortCustomFolders(ascending: Boolean) {
+        registerUserActivity()
+        val currentCustom = folders.value.filter { !it.isSystemRoot && it.id != "all" && it.id != "notas" && it.id != "trash" }
+        if (currentCustom.size < 2) return
+        val sortedIds = currentCustom.sortedAlphabeticallyPtBr(ascending).map { it.id }
+        viewModelScope.launch {
+            repository.reorderFolders(sortedIds)
         }
     }
 
@@ -895,7 +913,8 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         historyKind: String = "typing",
         checklistPosition: Int? = null,
         tablePosition: Int? = null,
-        tables: List<TableData>? = null
+        tables: List<TableData>? = null,
+        scanPosition: Int? = null
     ) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
@@ -924,6 +943,11 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
                 nextFormat = (nextFormat ?: NoteFormat()).copy(
                     tablePosition = firstTablePos,
                     tableBeforeChecklist = cleanTables.firstOrNull()?.beforeChecklist ?: nextFormat?.tableBeforeChecklist
+                )
+            }
+            if (scanPosition != null && !target.scanDataUrl.isNullOrBlank()) {
+                nextFormat = (nextFormat ?: NoteFormat()).copy(
+                    scanPosition = scanPosition.coerceIn(0, body.length)
                 )
             }
             return target.copy(
@@ -1064,7 +1088,7 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun attachScanToNote(noteId: String, scanPath: String?) {
+    fun attachScanToNote(noteId: String, scanPath: String?, scanPosition: Int? = null) {
         registerUserActivity()
         val note = findActiveNote(noteId) ?: return
         if (isEditorEditBlocked(note)) return
@@ -1073,9 +1097,18 @@ class NotesViewModel(application: Application) : AndroidViewModel(application) {
             noteId = noteId,
             initialNote = note,
             mutation = { target ->
+                val attaching = !scanPath.isNullOrBlank()
+                val nextFormat = if (attaching) {
+                    val resolvedPos = (scanPosition ?: if (target.body.isBlank()) 0 else target.body.length)
+                        .coerceIn(0, target.body.length)
+                    (target.format ?: NoteFormat()).copy(scanPosition = resolvedPos)
+                } else {
+                    target.format?.copy(scanPosition = null)
+                }
                 target.copy(
-                    hasScan = !scanPath.isNullOrBlank(),
-                    scanDataUrl = scanPath
+                    hasScan = attaching,
+                    scanDataUrl = scanPath,
+                    format = nextFormat
                 )
             },
             afterSuccess = {

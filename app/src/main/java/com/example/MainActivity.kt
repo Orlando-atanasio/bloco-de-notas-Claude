@@ -71,6 +71,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.Folder
 import com.example.data.model.ShareDraft
 import com.example.ui.components.AppleFolderIcon
+import com.example.ui.components.FolderIconBadge
+import com.example.ui.components.FolderIconCatalog
 import com.example.ui.components.PasscodePromptDialog
 import com.example.ui.components.ToastBanner
 import com.example.ui.screens.FoldersScreen
@@ -239,8 +241,11 @@ fun AnoteVoceRoot(
                                 viewModel.createNewNote(currentFolderId)
                             },
                             onCreateFolder = { name -> viewModel.createFolder(name) },
+                            onCreateFolderWithIcon = { name, icon -> viewModel.createFolder(name, icon) },
                             onRenameFolder = { id, name -> viewModel.renameFolder(id, name) },
+                            onUpdateFolder = { id, name, icon -> viewModel.updateFolder(id, name, icon) },
                             onMoveFolder = { from, to -> viewModel.moveFolder(from, to) },
+                            onSortFolders = { ascending -> viewModel.sortCustomFolders(ascending) },
                             onDeleteFolder = { id -> viewModel.deleteFolder(id) },
                             onSetDarkMode = { enabled -> viewModel.setDarkMode(enabled) },
                             onSaveBackup = { name, folder -> viewModel.saveBackupToDevice(name, folder) },
@@ -346,6 +351,17 @@ fun AnoteVoceRoot(
                                 tables = tables
                             )
                         },
+                        onUpdateBodyAndScan = { body, spans, kind, checklistPos, tables, scanPos ->
+                            viewModel.updateNoteBodyAndSpans(
+                                noteId = activeNote.id,
+                                body = body,
+                                spans = spans,
+                                historyKind = kind,
+                                checklistPosition = checklistPos,
+                                tables = tables,
+                                scanPosition = scanPos
+                            )
+                        },
                         onUpdateFormat = { fmt -> viewModel.updateNoteFormat(activeNote.id, fmt) },
                         onUpdatePageBackground = { bg -> viewModel.updateNotePageBackground(activeNote.id, bg) },
                         onUpdatePageColor = { hex -> viewModel.updateNotePageColor(activeNote.id, hex) },
@@ -359,6 +375,7 @@ fun AnoteVoceRoot(
                             viewModel.updateNoteTables(activeNote.id, tables, kind)
                         },
                         onAttachScan = { path -> viewModel.attachScanToNote(activeNote.id, path) },
+                        onAttachScanAt = { path, pos -> viewModel.attachScanToNote(activeNote.id, path, pos) },
                         onTogglePin = { viewModel.togglePin(activeNote.id) },
                         onLockNoteWithPassword = { pass, hint ->
                             viewModel.lockNoteWithPassword(activeNote.id, pass, hint)
@@ -502,9 +519,21 @@ private fun ShareTargetFolderSheet(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AppleFolderIcon(modifier = Modifier.size(22.dp))
+                            FolderIconBadge(
+                                iconSpec = f.icon,
+                                size = 32.dp,
+                                filled = f.id == "all" || f.id == "notas"
+                            )
                             Spacer(modifier = Modifier.width(12.dp))
-                            Text(f.name, fontSize = 17.sp, color = AnoteColors.TextPrimary)
+                            Text(
+                                f.name,
+                                fontSize = 17.sp,
+                                color = FolderIconCatalog.resolveNameColor(
+                                    iconSpec = f.icon,
+                                    isDark = AnoteColors.isDark,
+                                    fallback = AnoteColors.TextPrimary
+                                )
+                            )
                         }
                         if (idx < folders.lastIndex) {
                             HorizontalDivider(color = AnoteColors.Divider)

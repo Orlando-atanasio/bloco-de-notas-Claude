@@ -110,6 +110,8 @@ import com.example.data.model.Note
 import com.example.ui.components.AppWatermark
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.AppleFolderIcon
+import com.example.ui.components.FolderIconBadge
+import com.example.ui.components.FolderIconCatalog
 import com.example.ui.components.NotePaperCatalog
 import com.example.ui.theme.AnoteColors
 import com.example.ui.viewmodel.NotesViewModel
@@ -653,9 +655,10 @@ fun NotesListScreen(
                                                 .testTag("search_folder_row_${folder.id}"),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            AppleFolderIcon(
-                                                modifier = Modifier.size(22.dp),
-                                                color = AnoteColors.BrandGreen,
+                                            FolderIconBadge(
+                                                iconSpec = folder.icon,
+                                                size = 32.dp,
+                                                defaultColor = AnoteColors.BrandGreen,
                                                 filled = isSys
                                             )
                                             Spacer(modifier = Modifier.width(12.dp))
@@ -663,7 +666,11 @@ fun NotesListScreen(
                                                 text = folder.name,
                                                 fontSize = 16.sp,
                                                 fontWeight = FontWeight.Medium,
-                                                color = AnoteColors.TextPrimary,
+                                                color = FolderIconCatalog.resolveNameColor(
+                                                    iconSpec = folder.icon,
+                                                    isDark = AnoteColors.isDark,
+                                                    fallback = AnoteColors.TextPrimary
+                                                ),
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
@@ -861,9 +868,10 @@ fun NotesListScreen(
                                                     .padding(horizontal = 16.dp, vertical = 12.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                AppleFolderIcon(
-                                                    modifier = Modifier.size(22.dp),
-                                                    color = AnoteColors.BrandGreen,
+                                                FolderIconBadge(
+                                                    iconSpec = folder.icon,
+                                                    size = 32.dp,
+                                                    defaultColor = AnoteColors.BrandGreen,
                                                     filled = isSys
                                                 )
                                                 Spacer(modifier = Modifier.width(12.dp))
@@ -871,7 +879,11 @@ fun NotesListScreen(
                                                     text = folder.name,
                                                     fontSize = 16.sp,
                                                     fontWeight = FontWeight.Medium,
-                                                    color = AnoteColors.TextPrimary,
+                                                    color = FolderIconCatalog.resolveNameColor(
+                                                        iconSpec = folder.icon,
+                                                        isDark = AnoteColors.isDark,
+                                                        fallback = AnoteColors.TextPrimary
+                                                    ),
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f)
@@ -1014,9 +1026,21 @@ fun NotesListScreen(
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AppleFolderIcon(modifier = Modifier.size(22.dp))
+                                FolderIconBadge(
+                                    iconSpec = f.icon,
+                                    size = 32.dp,
+                                    filled = f.id == "all" || f.id == "notas"
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Text(f.name, fontSize = 17.sp, color = AnoteColors.TextPrimary)
+                                Text(
+                                    f.name,
+                                    fontSize = 17.sp,
+                                    color = FolderIconCatalog.resolveNameColor(
+                                        iconSpec = f.icon,
+                                        isDark = AnoteColors.isDark,
+                                        fallback = AnoteColors.TextPrimary
+                                    )
+                                )
                             }
                             if (idx < movable.lastIndex) {
                                 HorizontalDivider(color = AnoteColors.Divider)

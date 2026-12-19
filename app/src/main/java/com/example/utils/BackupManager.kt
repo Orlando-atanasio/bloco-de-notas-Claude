@@ -824,6 +824,7 @@ object BackupManager {
                 val validHierarchy = if (h != null && h in listOf("title", "heading", "subheading", "body")) h else "body"
                 val checklistPos = fo.optInt("checklistPosition")?.takeIf { it >= 0 }
                 val tablePos = fo.optInt("tablePosition")?.takeIf { it >= 0 }
+                val scanPos = fo.optInt("scanPosition")?.takeIf { it >= 0 }
                 val beforeChk = if (fo.has("tableBeforeChecklist") && !fo.get("tableBeforeChecklist").isJsonNull) {
                     fo.optBoolean("tableBeforeChecklist", false)
                 } else null
@@ -837,6 +838,7 @@ object BackupManager {
                     checklistPosition = checklistPos,
                     tablePosition = tablePos,
                     tableBeforeChecklist = beforeChk,
+                    scanPosition = scanPos,
                     fontSizeSp = fontSizeSp
                 )
             }

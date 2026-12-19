@@ -104,7 +104,7 @@ class MainActivitySmokeTest {
     }
 
     @Test
-    fun `sidebar drawer collapses on close button, header tap, left swipe, and outside scrim tap`() {
+    fun `sidebar drawer collapses on header tap, left swipe, and outside scrim tap`() {
         composeRule.waitUntil(timeoutMillis = 5000) {
             composeRule.onAllNodesWithTag("open_sidebar_button").fetchSemanticsNodes().isNotEmpty()
         }
@@ -126,13 +126,7 @@ class MainActivitySmokeTest {
             composeRule.waitForIdle()
         }
 
-        // 1. Tap explicit "Recolher" button
-        openDrawer()
-        composeRule.onNodeWithTag("folders_close_button")
-            .performSemanticsAction(SemanticsActions.OnClick)
-        waitDrawerClosed()
-
-        // 2. Tap brand header
+        // 1. Tap brand header
         openDrawer()
         composeRule.onNodeWithTag("drawer_header_collapse")
             .performSemanticsAction(SemanticsActions.OnClick)

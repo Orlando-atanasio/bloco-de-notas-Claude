@@ -54,7 +54,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -69,6 +68,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -144,12 +144,18 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import com.example.R
 import com.example.data.model.Folder
+import com.example.data.model.FolderSortOrder
 import com.example.data.model.Note
+import com.example.data.model.detectAlphabeticalSortOrder
+import com.example.data.model.sortedAlphabeticallyPtBr
 import com.example.ui.components.AppWatermark
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.AppleFolderIcon
 import com.example.ui.components.ApplePasswordConfirmDialog
 import com.example.ui.components.ApplePromptDialog
+import com.example.ui.components.FolderEditorSheet
+import com.example.ui.components.FolderIconBadge
+import com.example.ui.components.FolderIconCatalog
 import com.example.ui.theme.AnoteColors
 import com.example.ui.viewmodel.NotesViewModel
 import com.example.utils.BackupManager
@@ -173,8 +179,11 @@ fun FoldersScreen(
     onOpenNote: (Note) -> Unit,
     onNewNote: () -> Unit,
     onCreateFolder: (String) -> Unit,
+    onCreateFolderWithIcon: ((String, String?) -> Unit)? = null,
     onRenameFolder: (String, String) -> Unit,
+    onUpdateFolder: ((String, String, String?) -> Unit)? = null,
     onMoveFolder: (Int, Int) -> Unit,
+    onSortFolders: ((Boolean) -> Unit)? = null,
     onDeleteFolder: (String) -> Unit,
     onSetDarkMode: (Boolean) -> Unit = {},
     onSaveBackup: (name: String, folder: String) -> Unit,
@@ -243,6 +252,9 @@ fun FoldersScreen(
             val orderedSet = ordered.map { it.id }.toSet()
             ordered + customFolders.filter { it.id !in orderedSet }
         } ?: customFolders
+    }
+    val currentSortOrder = remember(displayedCustomFolders) {
+        displayedCustomFolders.detectAlphabeticalSortOrder()
     }
     val currentDisplayedCustomFolders by rememberUpdatedState(displayedCustomFolders)
     val currentOnMoveFolder by rememberUpdatedState(onMoveFolder)
@@ -892,16 +904,21 @@ fun FoldersScreen(
                                             .testTag("sidebar_search_folder_${folder.id}"),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        AppleFolderIcon(
-                                            modifier = Modifier.size(22.dp),
-                                            color = AnoteColors.BrandGreen,
+                                        FolderIconBadge(
+                                            iconSpec = folder.icon,
+                                            size = 32.dp,
+                                            defaultColor = AnoteColors.BrandGreen,
                                             filled = isSys
                                         )
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Text(
                                             text = folder.name,
                                             fontSize = 16.sp,
-                                            color = AnoteColors.TextPrimary,
+                                            color = FolderIconCatalog.resolveNameColor(
+                                                iconSpec = folder.icon,
+                                                isDark = AnoteColors.isDark,
+                                                fallback = AnoteColors.TextPrimary
+                                            ),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
@@ -1048,9 +1065,11 @@ fun FoldersScreen(
                                         Spacer(modifier = Modifier.height(3.dp))
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             val isSysFolder = note.folderId == "all" || note.folderId == "notas"
-                                            AppleFolderIcon(
-                                                modifier = Modifier.size(14.dp),
-                                                color = AnoteColors.BrandGreen,
+                                            val folderIcon = folders.firstOrNull { it.id == note.folderId }?.icon
+                                            FolderIconBadge(
+                                                iconSpec = folderIcon,
+                                                size = 18.dp,
+                                                defaultColor = AnoteColors.BrandGreen,
                                                 filled = isSysFolder
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
@@ -1095,27 +1114,84 @@ fun FoldersScreen(
                             color = AnoteColors.TextSecondary,
                             letterSpacing = 0.8.sp
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(onClick = onCloseDrawer)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("folders_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "Recolher pastas",
-                                tint = AnoteColors.AmberDark,
-                                modifier = Modifier.size(18.dp)
+                        if (folderCount >= 2 && onSortFolders != null) {
+                            val isCustomOrder = currentSortOrder == FolderSortOrder.CUSTOM
+                            val isDescending = currentSortOrder == FolderSortOrder.DESC
+                            val sortLabel = when (currentSortOrder) {
+                                FolderSortOrder.ASC -> "A–Z"
+                                FolderSortOrder.DESC -> "Z–A"
+                                FolderSortOrder.CUSTOM -> "Restaurar A–Z"
+                            }
+                            val sortDesc = when (currentSortOrder) {
+                                FolderSortOrder.ASC -> "Ordenar pastas de Z a A"
+                                FolderSortOrder.DESC -> "Ordenar pastas de A a Z"
+                                FolderSortOrder.CUSTOM -> "Restaurar ordem alfabética das pastas"
+                            }
+                            val pillBg by animateColorAsState(
+                                targetValue = when {
+                                    isCustomOrder -> AnoteColors.AmberDark.copy(alpha = 0.16f)
+                                    isDescending -> AnoteColors.AmberDark.copy(alpha = 0.12f)
+                                    else -> AnoteColors.BgCard.copy(alpha = 0.72f)
+                                },
+                                animationSpec = tween(160),
+                                label = "folderSortBg"
                             )
-                            Text(
-                                text = "Recolher",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = AnoteColors.AmberDark
+                            val pillBorder by animateColorAsState(
+                                targetValue = when {
+                                    isCustomOrder -> AnoteColors.AmberDark.copy(alpha = 0.55f)
+                                    isDescending -> AnoteColors.AmberDark.copy(alpha = 0.42f)
+                                    else -> AnoteColors.Divider
+                                },
+                                animationSpec = tween(160),
+                                label = "folderSortBorder"
                             )
+                            val contentTint by animateColorAsState(
+                                targetValue = if (isCustomOrder || isDescending) {
+                                    AnoteColors.AmberDark
+                                } else {
+                                    AnoteColors.TextSecondary
+                                },
+                                animationSpec = tween(160),
+                                label = "folderSortTint"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(pillBg)
+                                    .border(1.dp, pillBorder, RoundedCornerShape(16.dp))
+                                    .clickable(enabled = draggedFolderId == null) {
+                                        val targetAscending = currentSortOrder != FolderSortOrder.ASC
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        pendingOrderedIds = displayedCustomFolders
+                                            .sortedAlphabeticallyPtBr(targetAscending)
+                                            .map { it.id }
+                                        onSortFolders(targetAscending)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    .testTag("folders_sort_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.SwapVert,
+                                        contentDescription = sortDesc,
+                                        tint = if (currentSortOrder == FolderSortOrder.ASC) AnoteColors.AmberDark else contentTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = sortLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = contentTint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1158,10 +1234,15 @@ fun FoldersScreen(
                                     .testTag("folder_row_${folder.id}"),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AppleFolderIcon(
-                                    modifier = Modifier.size(26.dp),
-                                    filled = true
-                                )
+                                Box(
+                                    modifier = Modifier.size(36.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AppleFolderIcon(
+                                        modifier = Modifier.size(28.dp),
+                                        filled = true
+                                    )
+                                }
                                 Spacer(modifier = Modifier.width(12.dp))
 
                                 Text(
@@ -1294,9 +1375,10 @@ fun FoldersScreen(
                                     .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                AppleFolderIcon(
-                                    modifier = Modifier.size(25.dp),
-                                    color = AnoteColors.BrandGreen,
+                                FolderIconBadge(
+                                    iconSpec = folder.icon,
+                                    size = 36.dp,
+                                    defaultColor = AnoteColors.BrandGreen,
                                     filled = false
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -1304,7 +1386,11 @@ fun FoldersScreen(
                                 Text(
                                     text = folder.name,
                                     fontSize = 17.sp,
-                                    color = AnoteColors.TextPrimary,
+                                    color = FolderIconCatalog.resolveNameColor(
+                                        iconSpec = folder.icon,
+                                        isDark = AnoteColors.isDark,
+                                        fallback = AnoteColors.TextPrimary
+                                    ),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
@@ -1457,12 +1543,21 @@ fun FoldersScreen(
         }
     }
 
-    // New Folder Modal Sheet
+    // New Folder Modal Sheet (with adaptive icon gallery)
     if (showNewFolderSheet) {
-        NewFolderSheet(
+        FolderEditorSheet(
+            title = "Nova Pasta",
+            initialName = "",
+            initialIcon = null,
+            nameInputTestTag = "new_folder_input",
+            saveButtonTestTag = "new_folder_save_button",
             onDismiss = { showNewFolderSheet = false },
-            onSave = { name ->
-                onCreateFolder(name)
+            onSave = { name, iconSpec ->
+                if (onCreateFolderWithIcon != null) {
+                    onCreateFolderWithIcon(name, iconSpec)
+                } else {
+                    onCreateFolder(name)
+                }
                 showNewFolderSheet = false
             }
         )
@@ -1484,21 +1579,26 @@ fun FoldersScreen(
         )
     }
 
-    // Rename Folder Prompt
+    // Rename & Customize Folder Sheet (keeps "Renomear pasta" title for familiarity & tests)
     renameTarget?.let { target ->
-        ApplePromptDialog(
+        FolderEditorSheet(
             title = "Renomear pasta",
-            placeholder = "Nome da pasta",
-            initialValue = target.name,
-            confirmText = "OK",
-            cancelText = "Cancelar",
-            onConfirm = { newName ->
-                if (newName.trim().isNotEmpty()) {
-                    onRenameFolder(target.id, newName.trim())
+            initialName = target.name,
+            initialIcon = target.icon,
+            nameInputTestTag = "edit_folder_input",
+            saveButtonTestTag = "edit_folder_save_button",
+            onDismiss = { renameTarget = null },
+            onSave = { newName, iconSpec ->
+                val trimmed = newName.trim()
+                if (trimmed.isNotEmpty()) {
+                    if (onUpdateFolder != null) {
+                        onUpdateFolder(target.id, trimmed, iconSpec)
+                    } else {
+                        onRenameFolder(target.id, trimmed)
+                    }
                 }
                 renameTarget = null
-            },
-            onCancel = { renameTarget = null }
+            }
         )
     }
 
@@ -1696,105 +1796,6 @@ fun FoldersScreen(
             onConfirm = onConfirmRestore,
             onCancel = onCancelRestore
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NewFolderSheet(
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit
-) {
-    var folderName by remember { mutableStateOf("") }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = AnoteColors.BgGrouped,
-        dragHandle = null
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 32.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AnoteColors.BgCard)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                TextButton(onClick = onDismiss) {
-                    Text("Cancelar", color = AnoteColors.AmberDark, fontSize = 17.sp)
-                }
-                Text(
-                    text = "Nova Pasta",
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AnoteColors.TextPrimary
-                )
-                val valid = folderName.trim().isNotEmpty()
-                TextButton(
-                    enabled = valid,
-                    onClick = { onSave(folderName.trim()) },
-                    modifier = Modifier.testTag("new_folder_save_button")
-                ) {
-                    Text(
-                        "OK",
-                        color = if (valid) AnoteColors.AmberDark else AnoteColors.AmberDark.copy(alpha = 0.4f),
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-            HorizontalDivider(color = AnoteColors.Divider)
-
-            Box(modifier = Modifier.padding(16.dp)) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = AnoteColors.BgCard,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (folderName.isEmpty()) {
-                                Text("Nome da Pasta", fontSize = 17.sp, color = AnoteColors.TextTertiary)
-                            }
-                            BasicTextField(
-                                value = folderName,
-                                onValueChange = { folderName = it },
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 17.sp, color = AnoteColors.TextPrimary),
-                                cursorBrush = SolidColor(AnoteColors.AmberDark),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("new_folder_input")
-                            )
-                        }
-                        if (folderName.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(AnoteColors.TextSecondary)
-                                    .clickable { folderName = "" },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Limpar nome",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

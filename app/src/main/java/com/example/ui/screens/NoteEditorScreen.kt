@@ -12,10 +12,12 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -102,6 +105,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -109,6 +113,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -144,6 +149,7 @@ import com.example.data.model.TableData
 import com.example.ui.components.AppleConfirmDialog
 import com.example.ui.components.CameraCaptureModal
 import com.example.ui.components.ChangePasswordDialog
+import com.example.ui.components.FolderIconCatalog
 import com.example.ui.components.HIGHLIGHT_COLOR_OPTIONS
 import com.example.ui.components.NotePaperCatalog
 import com.example.ui.components.PasscodePromptDialog
@@ -201,6 +207,14 @@ private sealed interface EditorBlock {
         override val groupRank: Int = if (beforeChecklist) 0 else 2
         override val orderKey: Int = tableIndex
     }
+
+    data class ScanBlock(
+        override val sortPos: Int
+    ) : EditorBlock {
+        override val key: String = "scan"
+        override val groupRank: Int = 3
+        override val orderKey: Int = 0
+    }
 }
 
 private data class BodySlotDescriptor(
@@ -222,6 +236,7 @@ private data class BodySlotDescriptor(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NoteEditorScreen(
     note: Note,
@@ -252,9 +267,12 @@ fun NoteEditorScreen(
     onUpdateTables: ((List<TableData>, String) -> Unit)? = null,
     onVerifyAndRemoveLockWithOutcome: (suspend (String) -> NoteLockRemovalOutcome)? = null,
     onChangeProtectedNotePassword: (suspend (currentPassword: String, newPassword: String) -> ProtectedNotePasswordChangeOutcome)? = null,
-    onUpdateChecklistTyping: ((List<ChecklistItem>?, Int?) -> Unit)? = null
+    onUpdateChecklistTyping: ((List<ChecklistItem>?, Int?) -> Unit)? = null,
+    onAttachScanAt: ((String?, Int?) -> Unit)? = null,
+    onUpdateBodyAndScan: ((String, List<BodySpan>?, String, Int?, List<TableData>?, Int?) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val isV1ReadOnly = note.isEditorReadOnly
     val canChangeProtectedPassword =
@@ -268,6 +286,9 @@ fun NoteEditorScreen(
     val slotTextLayouts = remember(note.id) { mutableStateMapOf<String, TextLayoutResult>() }
     var showScanner by remember { mutableStateOf(false) }
     var showScanViewer by remember { mutableStateOf(false) }
+    var showScanMenu by remember(note.id) { mutableStateOf(false) }
+    var showDeleteScanConfirm by remember(note.id) { mutableStateOf(false) }
+    var pendingScanInsertPos by remember(note.id) { mutableStateOf<Int?>(null) }
     var showSetPassword by remember { mutableStateOf(false) }
     var showChangePassword by remember(note.id) { mutableStateOf(false) }
     var showUnlockToRemove by remember { mutableStateOf(false) }
@@ -354,6 +375,7 @@ fun NoteEditorScreen(
     var lastActiveSlotKey by remember(note.id) { mutableStateOf("before") }
 
     val hasChecklist = !note.checklist.isNullOrEmpty()
+    val hasScan = !note.scanDataUrl.isNullOrBlank()
     val resolvedTables = remember(note.table, note.tables) { note.resolvedTables() }
     val hasTable = resolvedTables.isNotEmpty()
     val checklistSplitPos = remember(hasChecklist, note.format?.checklistPosition, note.body.length) {
@@ -363,8 +385,23 @@ fun NoteEditorScreen(
             note.body.length
         }
     }
+    val scanSplitPos = remember(hasScan, note.format?.scanPosition, note.body.length) {
+        if (hasScan) {
+            val defaultPos = if (note.body.isBlank()) 0 else note.body.length
+            (note.format?.scanPosition ?: defaultPos).coerceIn(0, note.body.length)
+        } else {
+            note.body.length
+        }
+    }
 
-    val blocks: List<EditorBlock> = remember(hasChecklist, checklistSplitPos, resolvedTables, note.body.length) {
+    val blocks: List<EditorBlock> = remember(
+        hasChecklist,
+        checklistSplitPos,
+        hasScan,
+        scanSplitPos,
+        resolvedTables,
+        note.body.length
+    ) {
         buildList {
             if (hasChecklist) {
                 add(EditorBlock.ChecklistBlock(sortPos = checklistSplitPos))
@@ -381,6 +418,9 @@ fun NoteEditorScreen(
                         beforeChecklist = beforeChk
                     )
                 )
+            }
+            if (hasScan) {
+                add(EditorBlock.ScanBlock(sortPos = scanSplitPos))
             }
         }.sortedWith(compareBy<EditorBlock>({ it.sortPos }, { it.groupRank }, { it.orderKey }))
     }
@@ -441,6 +481,7 @@ fun NoteEditorScreen(
                     }
                     val showTrailingPlaceholder = isLast &&
                         !hasChecklist &&
+                        !hasScan &&
                         blocks.all { it.sortPos == 0 } &&
                         segStart == 0
                     add(
@@ -453,7 +494,7 @@ fun NoteEditorScreen(
                             brushTestTagName = brushTag,
                             minHeight = if (isLast) 240.dp else 28.dp,
                             showPlaceholder = showTrailingPlaceholder,
-                            topSpacer = block is EditorBlock.TableBlock || !isLast,
+                            topSpacer = block is EditorBlock.TableBlock || block is EditorBlock.ScanBlock || !isLast,
                             bottomSpacer = !isLast
                         )
                     )
@@ -612,6 +653,19 @@ fun NoteEditorScreen(
             return pos to beforeChk
         }
         return fullLen to false
+    }
+
+    fun computeScanInsertPosition(): Int {
+        val fullLen = note.body.length
+        if (note.body.isBlank()) return 0
+        val focusedDesc = focusedSlotKey?.let { key -> slotDescriptors.firstOrNull { it.key == key } }
+        if (focusedDesc != null) {
+            val localText = focusedDesc.localText(note.body)
+            val localCursor = (slotFieldValues[focusedDesc.key]?.selection?.start ?: localText.length)
+                .coerceIn(0, localText.length)
+            return alignCursorToLine(focusedDesc.globalStart + localCursor)
+        }
+        return fullLen
     }
 
     fun triggerInsertOrFocusChecklist() {
@@ -858,6 +912,15 @@ fun NoteEditorScreen(
             tbl.copy(position = shiftedPos)
         }
 
+        val scanBlockIdx = blocks.indexOfFirst { it is EditorBlock.ScanBlock }
+        val nextScanPos = if (!hasScan) {
+            null
+        } else if (scanBlockIdx >= desc.blockBoundaryIndex) {
+            (scanSplitPos + delta).coerceIn(0, combinedBody.length)
+        } else {
+            scanSplitPos.coerceIn(0, combinedBody.length)
+        }
+
         slotFieldValues[desc.key] = TextFieldValue(
             annotatedString = RichTextSpans.toAnnotatedString(
                 body = newLocalText,
@@ -868,7 +931,16 @@ fun NoteEditorScreen(
             composition = composition
         )
 
-        if (onUpdateBodyWithTables != null) {
+        if (onUpdateBodyAndScan != null) {
+            onUpdateBodyAndScan(
+                combinedBody,
+                combinedSpans,
+                historyKind,
+                nextChecklistPos,
+                updatedTables.takeIf { it.isNotEmpty() },
+                nextScanPos
+            )
+        } else if (onUpdateBodyWithTables != null) {
             onUpdateBodyWithTables(
                 combinedBody,
                 combinedSpans,
@@ -1044,7 +1116,10 @@ fun NoteEditorScreen(
 
                         Box {
                             IconButton(
-                                onClick = { showActionMenu = true },
+                                onClick = {
+                                    pendingScanInsertPos = computeScanInsertPosition()
+                                    showActionMenu = true
+                                },
                                 modifier = Modifier.size(38.dp).testTag("editor_more_button")
                             ) {
                                 Box(
@@ -1064,7 +1139,10 @@ fun NoteEditorScreen(
 
                             DropdownMenu(
                                 expanded = showActionMenu,
-                                onDismissRequest = { showActionMenu = false },
+                                onDismissRequest = {
+                                    showActionMenu = false
+                                    if (!showScanner) pendingScanInsertPos = null
+                                },
                                 containerColor = AnoteColors.BgCard,
                                 modifier = Modifier.width(240.dp)
                             ) {
@@ -1921,7 +1999,15 @@ fun NoteEditorScreen(
                                 tint = AnoteColors.AmberDark.copy(alpha = if (isV1ReadOnly) 0.35f else 1f)
                             )
                         }
-                        IconButton(onClick = { openScannerWithPermission() }, enabled = !isV1ReadOnly) {
+                        IconButton(
+                            onClick = {
+                                if (pendingScanInsertPos == null) {
+                                    pendingScanInsertPos = computeScanInsertPosition()
+                                }
+                                openScannerWithPermission()
+                            },
+                            enabled = !isV1ReadOnly
+                        ) {
                             Icon(
                                 Icons.Filled.CameraAlt,
                                 contentDescription = "Abrir câmera",
@@ -1953,8 +2039,7 @@ fun NoteEditorScreen(
             val density = LocalDensity.current
             var lastSlotTopPx by remember(note.id) { mutableIntStateOf(0) }
             val lastSlotKey = slotDescriptors.lastOrNull()?.key
-            val extraBelowDp = (if (!note.subtitle.isNullOrBlank()) 44.dp else 0.dp) +
-                (if (scanBitmap != null) 104.dp else 0.dp)
+            val extraBelowDp = if (!note.subtitle.isNullOrBlank()) 44.dp else 0.dp
             val bottomContentPadDp = if (showLines && extraBelowDp == 0.dp) 0.dp else 14.dp
 
             Column(
@@ -2500,6 +2585,111 @@ fun NoteEditorScreen(
                             )
                         }
                     }
+                    is EditorBlock.ScanBlock -> {
+                        if (scanBitmap != null) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = AnoteColors.BgGrouped,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .combinedClickable(
+                                            onClick = { showScanViewer = true },
+                                            onLongClick = {
+                                                if (!isV1ReadOnly) {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    showScanMenu = true
+                                                }
+                                            }
+                                        )
+                                        .testTag("editor_scan_card")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        scanBitmap?.let { bmp ->
+                                            Image(
+                                                bitmap = bmp.asImageBitmap(),
+                                                contentDescription = "Documento escaneado",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(width = 50.dp, height = 66.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .border(1.dp, AnoteColors.Divider, RoundedCornerShape(6.dp))
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Documento Escaneado (1 pág.)",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = AnoteColors.TextPrimary
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = if (isV1ReadOnly) {
+                                                    "Toque para visualizar"
+                                                } else {
+                                                    "Toque para ver • Segure para opções"
+                                                },
+                                                fontSize = 12.5.sp,
+                                                color = AnoteColors.TextSecondary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = showScanMenu,
+                                    onDismissRequest = { showScanMenu = false },
+                                    containerColor = AnoteColors.BgCard
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text("Visualizar", color = AnoteColors.TextPrimary)
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.Visibility,
+                                                contentDescription = null,
+                                                tint = AnoteColors.TextPrimary
+                                            )
+                                        },
+                                        onClick = {
+                                            showScanMenu = false
+                                            showScanViewer = true
+                                        },
+                                        modifier = Modifier.testTag("editor_scan_menu_view")
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text("Excluir", color = AnoteColors.RedDelete)
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = AnoteColors.RedDelete
+                                            )
+                                        },
+                                        onClick = {
+                                            showScanMenu = false
+                                            showDeleteScanConfirm = true
+                                        },
+                                        modifier = Modifier.testTag("editor_scan_menu_delete")
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 slotByKey["after_${block.key}"]?.let { afterDesc ->
                     if (afterDesc.topSpacer) {
@@ -2521,67 +2711,6 @@ fun NoteEditorScreen(
                     color = AnoteColors.TextPrimary,
                     modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
                 )
-            }
-
-            // Scanned Document Card
-            if (scanBitmap != null) {
-                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = AnoteColors.BgGrouped,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, AnoteColors.Divider, RoundedCornerShape(12.dp))
-                            .clickable { showScanViewer = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            scanBitmap?.let { bmp ->
-                                Image(
-                                    bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Documento escaneado",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(width = 48.dp, height = 64.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .border(1.dp, AnoteColors.Divider, RoundedCornerShape(4.dp))
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Documento Escaneado (1 pág.)",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AnoteColors.TextPrimary
-                                )
-                                Text(
-                                    text = "Toque para visualizar",
-                                    fontSize = 13.sp,
-                                    color = AnoteColors.TextSecondary
-                                )
-                            }
-                        }
-                    }
-
-                    if (!isV1ReadOnly) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .minimumInteractiveComponentSize()
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.55f))
-                                .clickable { onAttachScan(null) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("×", color = Color.White, fontSize = 14.sp, lineHeight = 14.sp)
-                        }
-                    }
-                }
             }
         }
         }
@@ -2607,9 +2736,19 @@ fun NoteEditorScreen(
             useFrontCamera = false,
             maxEdgePx = 1600,
             subdir = "scan",
-            onDismiss = { showScanner = false },
+            onDismiss = {
+                showScanner = false
+                pendingScanInsertPos = null
+            },
             onCaptured = { path ->
-                onAttachScan(path)
+                val insertPos = (pendingScanInsertPos ?: computeScanInsertPosition())
+                    .coerceIn(0, note.body.length)
+                pendingScanInsertPos = null
+                if (onAttachScanAt != null) {
+                    onAttachScanAt(path, insertPos)
+                } else {
+                    onAttachScan(path)
+                }
                 showScanner = false
             }
         )
@@ -2750,6 +2889,26 @@ fun NoteEditorScreen(
         )
     }
 
+    // Delete Scan Confirmation Dialog (triggered only from long-press menu)
+    if (showDeleteScanConfirm) {
+        AppleConfirmDialog(
+            title = "Excluir documento escaneado?",
+            message = "Tem certeza que deseja excluir este documento escaneado? Esta ação não pode ser desfeita.",
+            confirmText = "Excluir",
+            cancelText = "Cancelar",
+            destructive = true,
+            onConfirm = {
+                showDeleteScanConfirm = false
+                if (onAttachScanAt != null) {
+                    onAttachScanAt(null, null)
+                } else {
+                    onAttachScan(null)
+                }
+            },
+            onCancel = { showDeleteScanConfirm = false }
+        )
+    }
+
     // Move Note Modal
     if (showMoveModal) {
         Dialog(onDismissRequest = { showMoveModal = false }) {
@@ -2776,7 +2935,11 @@ fun NoteEditorScreen(
                             Text(
                                 text = f.name,
                                 fontSize = 16.sp,
-                                color = AnoteColors.TextPrimary,
+                                color = FolderIconCatalog.resolveNameColor(
+                                    iconSpec = f.icon,
+                                    isDark = AnoteColors.isDark,
+                                    fallback = AnoteColors.TextPrimary
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {

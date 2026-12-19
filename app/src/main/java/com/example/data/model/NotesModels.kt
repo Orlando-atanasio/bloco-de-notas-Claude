@@ -23,6 +23,7 @@ data class NoteFormat(
     val checklistPosition: Int? = null,
     val tablePosition: Int? = null,
     val tableBeforeChecklist: Boolean? = null,
+    val scanPosition: Int? = null,
     val fontSizeSp: Int? = null
 )
 
@@ -172,6 +173,37 @@ data class Folder(
     val isSmart: Boolean = false,
     val isSystemRoot: Boolean = false
 )
+
+enum class FolderSortOrder {
+    ASC,
+    DESC,
+    CUSTOM
+}
+
+fun List<Folder>.sortedAlphabeticallyPtBr(ascending: Boolean): List<Folder> {
+    val collator = java.text.Collator.getInstance(java.util.Locale("pt", "BR")).apply {
+        strength = java.text.Collator.PRIMARY
+    }
+    val comparator = Comparator<Folder> { a, b ->
+        val primary = collator.compare(a.name.trim(), b.name.trim())
+        val secondary = if (primary != 0) primary else a.name.compareTo(b.name, ignoreCase = true)
+        val ordered = if (secondary != 0) secondary else a.id.compareTo(b.id)
+        if (ascending) ordered else -ordered
+    }
+    return this.sortedWith(comparator)
+}
+
+fun List<Folder>.detectAlphabeticalSortOrder(): FolderSortOrder {
+    if (size < 2) return FolderSortOrder.ASC
+    val collator = java.text.Collator.getInstance(java.util.Locale("pt", "BR")).apply {
+        strength = java.text.Collator.PRIMARY
+    }
+    val isAsc = zipWithNext().all { (a, b) -> collator.compare(a.name.trim(), b.name.trim()) <= 0 }
+    if (isAsc) return FolderSortOrder.ASC
+    val isDesc = zipWithNext().all { (a, b) -> collator.compare(a.name.trim(), b.name.trim()) >= 0 }
+    if (isDesc) return FolderSortOrder.DESC
+    return FolderSortOrder.CUSTOM
+}
 
 data class PhotoTransform(
     val x: Float = 0f,

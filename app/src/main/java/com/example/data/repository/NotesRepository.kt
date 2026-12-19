@@ -919,12 +919,17 @@ class NotesRepository @VisibleForTesting internal constructor(
     }
 
     // Folder operations
-    suspend fun createFolder(name: String, isSmart: Boolean = false): Folder = withContext(Dispatchers.IO) {
+    suspend fun createFolder(
+        name: String,
+        isSmart: Boolean = false,
+        icon: String? = null
+    ): Folder = withContext(Dispatchers.IO) {
         val current = folderDao.getAllOnce()
         val maxOrder = current.maxOfOrNull { it.sortOrder } ?: 1
         val folder = Folder(
             id = "folder-${System.currentTimeMillis()}",
             name = name.trim().ifBlank { "Nova Pasta" },
+            icon = icon?.trim()?.takeIf { it.isNotEmpty() },
             isSmart = isSmart,
             isSystemRoot = false
         )
@@ -937,6 +942,18 @@ class NotesRepository @VisibleForTesting internal constructor(
         if (trimmed.isEmpty()) return@withContext
         val existing = folderDao.getAllOnce().firstOrNull { it.id == id } ?: return@withContext
         folderDao.upsert(existing.copy(name = trimmed))
+    }
+
+    suspend fun updateFolder(id: String, name: String, icon: String?) = withContext(Dispatchers.IO) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return@withContext
+        val existing = folderDao.getAllOnce().firstOrNull { it.id == id } ?: return@withContext
+        folderDao.upsert(
+            existing.copy(
+                name = trimmed,
+                icon = icon?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        )
     }
 
     suspend fun reorderFolders(orderedCustomIds: List<String>) = withContext(Dispatchers.IO) {
